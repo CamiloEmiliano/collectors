@@ -35,3 +35,4 @@ ADR-00002-package-layout-env-policy-and-ci-gates--.md  (53 chars)
 | ID | Title | Date (YYYY-MM-DD HH:MM UTC) | Status | Subsystem | Linked Commits |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [ADR-00001](ADR-00001-record-architecture-decisions-and-rules-.md) | Record Architecture Decisions, Agent Rules & Repo Foundations | 2026-12-02 00:04 UTC | `ACCEPTED` | `docs` / `.agents` / `tests` | [`881687b`](../../docs/decisions/index.md), [`881687b`](../../tests/docs/test_adr_integrity.py), [`881687b`](../../.agents/rules/workflow.md), [`881687b`](../../NOTICE), [`881687b`](../../README.md) |
+| [ADR-00002](ADR-00002-package-layout-env-policy-and-ci-gates--.md) | Package Layout, Zero-Literal Config, Boundary Invariants & CI Gates | 2026-12-02 00:16 UTC | `PROPOSED` | `packaging` / `config` / `tests` / `ci` | Pending acceptance |

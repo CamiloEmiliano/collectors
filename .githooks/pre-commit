@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Block committing any .env or .env.* file
+STAGED_ENV_FILES="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env(\.|$)' || true)"
+if [[ -n "${STAGED_ENV_FILES}" ]]; then
+    echo "ERROR: Refusing to commit .env files (see .agents/rules/env_policy.md):" >&2
+    echo "${STAGED_ENV_FILES}" >&2
+    exit 1
+fi
+
+# 2. Resolve pytest and mypy (prefer repo-local .venv, fall back to PATH)
+if [[ -x ".venv/bin/pytest" && -x ".venv/bin/mypy" ]]; then
+    PYTEST_BIN=".venv/bin/pytest"
+    MYPY_BIN=".venv/bin/mypy"
+elif command -v pytest >/dev/null 2>&1 && command -v mypy >/dev/null 2>&1; then
+    PYTEST_BIN="$(command -v pytest)"
+    MYPY_BIN="$(command -v mypy)"
+else
+    echo "ERROR: pytest and mypy are required for pre-commit checks." >&2
+    echo "Install dev dependencies with: pip install -e '.[dev]'" >&2
+    exit 1
+fi
+
+# 3. Run deterministic governance, env-policy, boundary, and static-typing gates
+"${PYTEST_BIN}" \
+    tests/test_env_policy_invariants.py \
+    tests/test_boundary_invariants.py \
+    tests/docs/test_adr_integrity.py \
+    -q
+
+"${MYPY_BIN}"

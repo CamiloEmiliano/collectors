@@ -33,7 +33,7 @@ Before modifying any shared function signature, envelope schema, parameter seman
 
 Before reporting completion of any phase or ADR:
 
-1. Run `pytest tests/docs/test_adr_integrity.py -v` (and the full non-network test suite `pytest -m "not live_network" -v` once Phase 2 package/test configuration is installed).
-2. Run `mypy` (full-corpus static check once `mypy.ini` and `src/` are introduced in `ADR-00002`).
+1. Run `mypy` (full-corpus strict static check defined in `mypy.ini`).
+2. Run `pytest -v` (runs ADR integrity, env-policy invariants, boundary invariants, and all offline unit/integration tests; `live_network` is deselected by default in `pytest.ini`).
 3. Confirm zero absolute host filesystem paths or local file URI schemes appear in any tracked file.
 4. Confirm zero `.env` / `.env.*` files or downstream branding leaks exist in tracked files.

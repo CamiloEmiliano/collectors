@@ -12,4 +12,4 @@
 - Do NOT commit `.env`, `.env.*`, `.env.example`, `.env.sample`, or `.env.template` to git. Runtime configuration is provisioned out-of-band.
 
 ## 4. Automated Enforcement
-- Automated AST invariants (introduced in `ADR-00002`) enforce zero literal fallback defaults across all tracked Python source files (for both positional and keyword `default=` arguments) and verify the absence of tracked `.env*` template files on every `pytest` run, via `.githooks/pre-commit`, and in CI.
+- `tests/test_env_policy_invariants.py` enforces zero literal fallback defaults across all tracked Python source files (for positional, keyword `default=`, and boolean `or` fallback forms) and verifies the absence of tracked `.env*` files on every `pytest` run, via `.githooks/pre-commit`, and in `.github/workflows/ci.yml`.

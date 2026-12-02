@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "collectors"
+version = "0.1.0"
+description = "Standalone public-ingress financial data collectors for SEC EDGAR, financial news, and IEX TOPS 1.6 market microstructure"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+    { name = "CamiloEmiliano" },
+]
+dependencies = [
+    "pydantic>=2.6.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.urls]
+Repository = "https://github.com/CamiloEmiliano/collectors"
+
+[project.optional-dependencies]
+sec = [
+    "edgartools>=3.0.0",
+    "beautifulsoup4>=4.12.0",
+]
+news = [
+    "httpx>=0.27.0",
+    "tenacity>=9.0.0",
+    "APScheduler>=3.10.0",
+]
+market = [
+    "pyarrow>=14.0.0",
+    "yfinance>=0.2.40",
+]
+kafka = [
+    "kafka-python>=2.0.2",
+]
+dev = [
+    "pytest>=8.0.0",
+    "mypy>=1.10.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["collectors*"]
+
+[tool.setuptools.package-data]
+collectors = ["py.typed"]
