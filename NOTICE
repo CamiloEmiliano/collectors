@@ -1,0 +1,56 @@
+collectors
+Copyright 2026 CamiloEmiliano
+
+This product includes software licensed under the Apache License, Version 2.0
+(the "License"). You may obtain a copy of the License in the LICENSE file at
+the root of this repository or at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+===============================================================================
+THIRD-PARTY PUBLIC DATA SOURCES & REDISTRIBUTION DISCLAIMER
+===============================================================================
+
+1. Software vs. Data Licensing Boundary
+   The Apache License, Version 2.0 applies solely to the software source code,
+   schemas, tests, and documentation authored in this repository. It does NOT
+   grant any license, ownership, or redistribution rights over third-party
+   regulatory filings, news articles, market-microstructure feeds, or pricing
+   datasets retrieved, parsed, or normalized using this software.
+
+2. Upstream Provider Terms & Fair-Access Compliance
+   Users of this software are solely responsible for complying with the terms
+   of service, API license agreements, fair-access rules, rate limits, and
+   redistribution restrictions of every upstream data source they access,
+   including without limitation:
+
+   - U.S. Securities and Exchange Commission (SEC EDGAR):
+     Users must comply with SEC EDGAR Fair Access policies, including request
+     rate limits and declaring a valid descriptive User-Agent header via local
+     runtime configuration (SEC_EDGAR_USER_AGENT). This project is not
+     affiliated with or endorsed by the U.S. Securities and Exchange Commission.
+
+   - Investors Exchange LLC (IEX HIST / TOPS 1.6):
+     Historical market-data PCAP archives are governed by IEX's applicable
+     historical data terms of use. This project is not affiliated with,
+     sponsored by, or endorsed by IEX Group, Inc. or Investors Exchange LLC.
+     (IEX Cloud was permanently discontinued on August 31, 2024.)
+
+   - Finnhub:
+     Live financial news streaming requires a valid user-provisioned API key
+     and is subject to Finnhub's API Terms of Service and redistribution limits.
+     This project is not affiliated with or endorsed by Finnhub.
+
+   - Open & Third-Party Historical Archives (e.g., FNSPID, Yahoo Finance):
+     Historical news and market reference datasets remain subject to their
+     respective upstream licenses, attribution requirements, and terms of use.
+
+3. Trademarks
+   All third-party product names, exchange names, trademarks, and registered
+   trademarks are the property of their respective owners and are used solely
+   for factual identification of supported public data interfaces.
+
+4. No Warranty & No Financial Advice
+   This software is provided "AS IS", WITHOUT WARRANTIES OR CONDITIONS OF ANY
+   KIND, either express or implied. Nothing in this repository or emitted by
+   its collectors constitutes investment, trading, legal, or financial advice.

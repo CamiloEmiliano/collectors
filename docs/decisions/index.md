@@ -1,0 +1,37 @@
+# Architecture Decision Records (ADR) Registry
+
+This directory maintains the immutable, chronological record of all high-consequence architectural decisions, data-contract invariants, and governance policies for the `collectors` public-ingress repository.
+
+---
+
+## Filename & Formatting Conventions
+
+To preserve visual discipline, strict columnar alignment in directory listings, and predictable lexicographic sorting, every ADR filename MUST adhere to the following specification:
+
+- **Format**: `ADR-[5_DIGIT_ID]-[40_CHARACTER_SLUG].md`
+- **Total Filename Length**: Exactly **53 characters** (`4 + 5 + 1 + 40 + 3 = 53`).
+- **Slug Padding Rule**: The descriptive slug must be exactly **40 characters** in length using lowercase alphanumeric characters (`a-z`, `0-9`) and hyphens (`-`). If the natural description is under 40 characters, pad it with trailing hyphens (`-`).
+
+Example:
+```text
+ADR-00001-record-architecture-decisions-and-rules-.md  (53 chars)
+ADR-00002-package-layout-env-policy-and-ci-gates--.md  (53 chars)
+```
+
+---
+
+## Lifecycle Statuses
+
+- **`PROPOSED`**: Under active review and verification; not yet accepted into the permanent baseline.
+- **`ACCEPTED`**: Approved, implemented, commit-linked, and actively governing the repository.
+- **`SUPERSEDED BY ADR-XXXXX`**: Formally replaced by a subsequent decision record.
+- **`DEPRECATED`**: Obsolete; no longer enforced or maintained.
+- **`REJECTED`**: Evaluated and formally declined as out of scope or superseded before implementation.
+
+---
+
+## Master Decision Index
+
+| ID | Title | Date (YYYY-MM-DD HH:MM UTC) | Status | Subsystem | Linked Commits |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [ADR-00001](ADR-00001-record-architecture-decisions-and-rules-.md) | Record Architecture Decisions, Agent Rules & Repo Foundations | 2026-12-02 00:04 UTC | `PROPOSED` | `docs` / `.agents` / `tests` | Pending acceptance |
