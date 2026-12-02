@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00004
 - **Filename**: `ADR-00004-sec-edgar-collector-registry-and-emitter.md`
 - **Date**: 2026-12-02 06:19 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `sec` / `contracts` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`60ba534`](../../src/collectors/sec/canon.py), [`50a49b6`](../../src/collectors/sec/slicer.py), [`b49c313`](../../src/collectors/sec/client.py), [`a58a43f`](../../src/collectors/sec/emitter.py)
 
 ---
 
@@ -107,9 +107,9 @@ Bridges `EdgarClient` directly onto `ADR-00003` contracts (`SecFilingEnvelope`, 
 
 ---
 
-## 5. Draft Staged Implementation Plan & Verification Gate *(Subject to Interactive Refinement)*
+## 5. Staged Implementation Plan & Verification Gate
 
-Per [`.agents/rules/workflow.md`](../../.agents/rules/workflow.md), this ADR remains `PROPOSED` during refinement and across the following four self-contained, bite-sized stages, transitioning to `ACCEPTED` only in a final backfill commit linking every stage's commit hash:
+Per [`.agents/rules/workflow.md`](../../.agents/rules/workflow.md), this ADR executed across four self-contained, bite-sized stages while `PROPOSED` and transitioned to `ACCEPTED` in a final backfill commit linking every stage's commit hash:
 
 - **Stage 4a — Universal SEC Regulatory Registry (`canon.py`)**:
   - Scope: `src/collectors/sec/__init__.py`, `src/collectors/sec/canon.py`, `tests/sec/test_canon.py` (3 files).
