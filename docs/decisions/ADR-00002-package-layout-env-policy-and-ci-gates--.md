@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00002
 - **Filename**: `ADR-00002-package-layout-env-policy-and-ci-gates--.md`
 - **Date**: 2026-12-02 00:16 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `packaging` / `config` / `tests` / `ci`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`b7864e2`](../../pyproject.toml), [`b7864e2`](../../src/collectors/config.py), [`b7864e2`](../../tests/test_env_policy_invariants.py), [`b7864e2`](../../tests/test_boundary_invariants.py), [`b7864e2`](../../.githooks/pre-commit), [`b7864e2`](../../.github/workflows/ci.yml)
 
 ---
 
