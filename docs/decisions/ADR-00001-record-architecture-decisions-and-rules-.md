@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00001
 - **Filename**: `ADR-00001-record-architecture-decisions-and-rules-.md`
 - **Date**: 2026-12-02 00:04 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `docs` / `.agents` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`881687b`](../../docs/decisions/index.md), [`881687b`](../../tests/docs/test_adr_integrity.py), [`881687b`](../../.agents/rules/workflow.md), [`881687b`](../../NOTICE), [`881687b`](../../README.md)
 
 ---
 
