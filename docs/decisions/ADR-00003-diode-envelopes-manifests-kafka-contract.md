@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00003
 - **Filename**: `ADR-00003-diode-envelopes-manifests-kafka-contract.md`
 - **Date**: 2026-12-02 04:37 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `contracts` / `staging` / `kafka`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`209c27b`](../../src/collectors/contracts/base.py), [`2abf49e`](../../src/collectors/contracts/sec.py), [`2abf49e`](../../src/collectors/contracts/news.py), [`2abf49e`](../../src/collectors/contracts/market.py), [`ed8076b`](../../src/collectors/contracts/staging.py), [`b7826cb`](../../src/collectors/contracts/kafka.py)
 
 ---
 
