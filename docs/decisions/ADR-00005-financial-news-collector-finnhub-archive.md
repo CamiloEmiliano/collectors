@@ -1,10 +1,10 @@
 # ADR-00005: Financial News Public Collector — Live Finnhub Streamer & Historical Archive Normalizers
 
 - **Date**: 2026-12-02 20:39 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `news` / `contracts` / `kafka` / `tests`
-- **Linked Commits**: Pending (staged implementation under `ADR-00005`)
+- **Linked Commits**: [`f627da2`](../../src/collectors/news/finnhub.py), [`f19e3f4`](../../src/collectors/news/archives.py), [`01c04f5`](../../src/collectors/news/emitter.py), [`4cc938e`](../../src/collectors/news/runner.py)
 
 ---
 
@@ -89,15 +89,15 @@ Create a dedicated, brand-neutral `collectors.news` subpackage containing four c
 
 ---
 
-## 5. Proposed Staged Implementation Plan
+## 5. Staged Implementation & Commit Ledger
 
-Once refined and approved, execute strictly one self-contained stage at a time while keeping `ADR-00005` in `PROPOSED`, then backfill all stage hashes on transition to `ACCEPTED`:
+Executed strictly one self-contained stage at a time while keeping `ADR-00005` in `PROPOSED`, then backfilled on transition to `ACCEPTED`:
 
-- **Stage `5a` — Live Finnhub Client & Rate Limiter**: Add `src/collectors/news/finnhub.py` (`FinnhubTokenBucket`, `FinnhubNewsClient`, live-only lookback ceiling) + `tests/news/test_finnhub.py`.
-- **Stage `5b` — Historical Archive Normalizers (FNSPID & Form 8-K/6-K)**: Add `src/collectors/news/archives.py` (`normalize_archive_record`, `iter_jsonl_news_envelopes`, `iter_staged_8k_news_envelopes`, lazy `iter_fnspid_parquet_envelopes`) + `tests/news/test_archives.py`.
-- **Stage `5c` — Stateless Kafka Publisher & Chunked NDJSON Staging Emitter**: Add `src/collectors/news/emitter.py` (`publish_news_to_kafka`, `emit_news_staging_drop`) + `tests/news/test_emitter.py`.
-- **Stage `5d` — Stateless Runner CLI, Package Exports & Packaging**: Add `src/collectors/news/runner.py`, `src/collectors/news/__init__.py`, optional `[project.optional-dependencies] news` extra in `pyproject.toml` if needed, + `tests/news/test_runner.py`.
-- **Final Backfill**: Flip `ADR-00005` and `docs/decisions/index.md` to `ACCEPTED` with all 4 stage hashes so downstream consumers can cut over onto `collectors.news`.
+- **Stage `5a` — Live Finnhub Client & Rate Limiter** ([`f627da2`](../../src/collectors/news/finnhub.py)): Added [`src/collectors/news/finnhub.py`](../../src/collectors/news/finnhub.py) (`FinnhubTokenBucket`, `FinnhubNewsClient`, live-only 30-day lookback ceiling) + [`tests/news/test_finnhub.py`](../../tests/news/test_finnhub.py).
+- **Stage `5b` — Historical Archive Normalizers (FNSPID & Form 8-K/6-K)** ([`f19e3f4`](../../src/collectors/news/archives.py)): Added [`src/collectors/news/archives.py`](../../src/collectors/news/archives.py) (`normalize_archive_record`, `iter_jsonl_news_envelopes`, `iter_csv_news_envelopes`, `iter_staged_8k_news_envelopes`, lazy `iter_fnspid_parquet_envelopes`) + [`tests/news/test_archives.py`](../../tests/news/test_archives.py).
+- **Stage `5c` — Stateless Kafka Publisher & Chunked NDJSON Staging Emitter** ([`01c04f5`](../../src/collectors/news/emitter.py)): Added [`src/collectors/news/emitter.py`](../../src/collectors/news/emitter.py) (`publish_news_to_kafka`, `emit_news_staging_drop`) + [`tests/news/test_news_emitter.py`](../../tests/news/test_news_emitter.py).
+- **Stage `5d` — Stateless Runner CLI, Package Exports & Packaging** ([`4cc938e`](../../src/collectors/news/runner.py)): Added [`src/collectors/news/runner.py`](../../src/collectors/news/runner.py), [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py), tightened `[project.optional-dependencies].news` in [`pyproject.toml`](../../pyproject.toml), + [`tests/news/test_news_runner.py`](../../tests/news/test_news_runner.py).
+- **Final Backfill**: Flipped `ADR-00005` and [`docs/decisions/index.md`](index.md) to `ACCEPTED` with all 4 stage hashes so downstream consumers can cut over onto `collectors.news`.
 
 ---
 
