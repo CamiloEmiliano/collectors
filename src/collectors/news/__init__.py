@@ -34,8 +34,18 @@ from collectors.news.finnhub import (
     MAX_LIVE_LOOKBACK_DAYS,
     normalize_finnhub_item,
 )
+from collectors.news.runner import (
+    ArchiveFormat,
+    PollRunStats,
+    build_arg_parser,
+    poll_finnhub_once,
+    resolve_finnhub_tickers,
+    run_finnhub_polling_loop,
+    stage_news_archive,
+)
 
 __all__ = [
+    "ArchiveFormat",
     "DEFAULT_ARCHIVE_PROVIDER",
     "DEFAULT_BACKOFF_BASE_SECONDS",
     "DEFAULT_FNSPID_PROVIDER",
@@ -54,6 +64,8 @@ __all__ = [
     "FinnhubTokenBucket",
     "JsonHttpGetter",
     "MAX_LIVE_LOOKBACK_DAYS",
+    "PollRunStats",
+    "build_arg_parser",
     "emit_news_staging_drop",
     "iter_csv_news_envelopes",
     "iter_fnspid_parquet_envelopes",
@@ -61,5 +73,9 @@ __all__ = [
     "iter_staged_8k_news_envelopes",
     "normalize_archive_record",
     "normalize_finnhub_item",
+    "poll_finnhub_once",
     "publish_news_to_kafka",
+    "resolve_finnhub_tickers",
+    "run_finnhub_polling_loop",
+    "stage_news_archive",
 ]
