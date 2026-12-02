@@ -73,12 +73,33 @@ Without these mechanical gates in place first, subsequent stream ports risk intr
 
 ---
 
-## 5. Verification Plan
+## 5. Staged Implementation Breakdown & Verification Plan
+
+### 5.1 Logical Stages (2a–2d)
+
+To keep diffs small, reviewable, and easy to trace or revert, this ADR decomposes into four self-contained stages:
+
+- **Stage 2a — Python Package Layout & Typing/Test Harness**:
+  - Scope: [`pyproject.toml`](../../pyproject.toml), [`mypy.ini`](../../mypy.ini), [`pytest.ini`](../../pytest.ini), [`src/collectors/__init__.py`](../../src/collectors/__init__.py), [`src/collectors/py.typed`](../../src/collectors/py.typed).
+  - Gate: `mypy` and `pytest tests/docs/test_adr_integrity.py -v`.
+- **Stage 2b — Lazy Fail-Fast Config & Zero-Literal Env Policy**:
+  - Scope: [`src/collectors/config.py`](../../src/collectors/config.py), [`tests/test_config.py`](../../tests/test_config.py), [`tests/test_env_policy_invariants.py`](../../tests/test_env_policy_invariants.py), [`.agents/rules/env_policy.md`](../../.agents/rules/env_policy.md).
+  - Gate: `mypy` and `pytest tests/test_config.py tests/test_env_policy_invariants.py -v`.
+- **Stage 2c — Public-Ingress Boundary Invariants**:
+  - Scope: [`tests/test_boundary_invariants.py`](../../tests/test_boundary_invariants.py) (forbidden import & `pyproject.toml` dependency denylist, repo-wide brand neutrality, and zero-env subprocess import check).
+  - Gate: `mypy` and `pytest tests/test_boundary_invariants.py -v`.
+- **Stage 2d — Local Pre-Commit Hook & GitHub Actions CI**:
+  - Scope: [`.githooks/pre-commit`](../../.githooks/pre-commit), [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), [`.agents/skills/adr-implementation/SKILL.md`](../../.agents/skills/adr-implementation/SKILL.md).
+  - Gate: `.githooks/pre-commit` dry run plus full `mypy` and `pytest -v`.
+
+*Execution Note*: Stages 2a–2d were committed together in initial scaffolding commit `b7864e2`. Starting with `ADR-00003`, ADRs remain conceptually unconstrained during planning (`PROPOSED`), undergo an interactive refinement pass to define self-contained stages, execute one bite-sized commit per stage while `PROPOSED`, and transition to `ACCEPTED` in a final backfill commit linking every stage's commit hash.
+
+### 5.2 Verification Gate
 
 1. Run `mypy` across `src/collectors` and `tests` with zero errors.
 2. Run `pytest -v` and confirm all ADR integrity, env-policy invariant, boundary invariant, and config unit tests pass offline.
 3. Verify `.githooks/pre-commit` is executable and exits `0` when invoked against a clean staged index.
-4. Follow the two-commit ADR acceptance cycle ([`.agents/skills/adr-implementation/SKILL.md`](../../.agents/skills/adr-implementation/SKILL.md)): commit implementation with `ADR-00002` as `PROPOSED`, then backfill `ADR-00002` and [`docs/decisions/index.md`](index.md) to `ACCEPTED` with verified 7-character commit links.
+4. Follow the staged ADR acceptance cycle ([`.agents/skills/adr-implementation/SKILL.md`](../../.agents/skills/adr-implementation/SKILL.md)): keep the ADR `PROPOSED` until all implementation stages pass verification, then backfill the ADR and [`docs/decisions/index.md`](index.md) to `ACCEPTED` with verified 7-character commit links.
 
 ---
 

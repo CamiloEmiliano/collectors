@@ -15,19 +15,22 @@ Before modifying any shared function signature, envelope schema, parameter seman
 2. When adding required provenance, checksum, or configuration arguments, update **every** production call site and contract test in the same commit rather than relying on silent defaults.
 3. When creating or renaming an ADR under `docs/decisions/`, verify the exact **53-character** filename (`ADR-XXXXX-<40-char-slug>.md`) and search existing ADRs so no peer ADR references an outdated slug.
 
-## 2. Two-Step ADR Acceptance & Commit Backfill Sequence
+## 2. Staged ADR Lifecycle & Acceptance Backfill Sequence
 
-`tests/docs/test_adr_integrity.py` strictly forbids `Pending` commit text on any `ACCEPTED` ADR and validates every linked git commit hash. Follow this exact two-commit sequence (only committing upon explicit user approval, and never running `git push`):
+`tests/docs/test_adr_integrity.py` strictly forbids `Pending` commit text on any `ACCEPTED` ADR, verifies every linked git commit hash, and requires all Markdown links in `docs/decisions/` to resolve. Follow this 4-step sequence (committing locally only upon explicit user approval, and never running `git push`):
 
-1. **Implementation Commit**:
-   - Keep the new/updated ADR header `- **Status**: PROPOSED` and `docs/decisions/index.md` status `` `PROPOSED` `` with `Pending acceptance`.
-   - Run all verification checks (Section 3) so all tests pass cleanly.
-   - Commit implementation code, tests, and the `PROPOSED` ADR. Record the resulting 7-character commit hash (`git rev-parse --short=7 HEAD`).
-2. **Backfill Commit**:
-   - Update the ADR `- **Status**: ACCEPTED` and `- **Linked Commits**:` with clickable Markdown commit links (``[`<hash>`](../../<modified-file>)``).
-   - Update the matching row in `docs/decisions/index.md` to `` `ACCEPTED` `` with hyperlinked commit links (``[`<hash>`](../../<modified-file>)``).
-   - Re-run `pytest tests/docs/test_adr_integrity.py -v` to confirm registry parity and git hash resolution pass.
-   - Commit the backfill update (never run `git push`).
+1. **Cohesive `PROPOSED` ADR**:
+   - Author the full architectural record with `- **Status**: PROPOSED`, `Pending acceptance`, and matching `PROPOSED` row in `docs/decisions/index.md` without artificially restricting conceptual scope.
+   - Reference not-yet-created files in inline code (not Markdown links) so link checks stay green before implementation stages land.
+2. **Interactive Refinement → Self-Contained Stages**:
+   - Refine the `PROPOSED` ADR with the user to decompose implementation into small, self-contained stages with explicit file scopes and verification gates.
+3. **Stage-by-Stage Bite-Sized Commits**:
+   - Implement strictly one stage at a time, run the full verification gate (Section 3), and pause for review.
+   - Commit each approved stage as its own small local commit while the ADR remains `PROPOSED`, recording each stage's 7-character commit hash (`git rev-parse --short=7 HEAD`).
+4. **Acceptance Backfill Commit**:
+   - Once all stages are complete and verified, update the ADR `- **Status**: ACCEPTED` and `- **Linked Commits**:` with clickable Markdown commit links (``[`<hash>`](../../<modified-file>)``) covering every stage commit.
+   - Update the matching row in `docs/decisions/index.md` to `` `ACCEPTED` `` with the same hyperlinked commit hashes.
+   - Re-run `pytest tests/docs/test_adr_integrity.py -v` to confirm registry parity and git hash resolution pass, then commit the backfill update (never run `git push`).
 
 ## 3. Mandatory Unified Verification Gate
 
