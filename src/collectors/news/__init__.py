@@ -13,6 +13,11 @@ from collectors.news.archives import (
     iter_staged_8k_news_envelopes,
     normalize_archive_record,
 )
+from collectors.news.emitter import (
+    DEFAULT_NEWS_SHARD_RECORDS,
+    emit_news_staging_drop,
+    publish_news_to_kafka,
+)
 from collectors.news.finnhub import (
     DEFAULT_BACKOFF_BASE_SECONDS,
     DEFAULT_HTTP_TIMEOUT_SECONDS,
@@ -37,6 +42,7 @@ __all__ = [
     "DEFAULT_HTTP_TIMEOUT_SECONDS",
     "DEFAULT_LIVE_LOOKBACK_DAYS",
     "DEFAULT_MAX_RETRIES",
+    "DEFAULT_NEWS_SHARD_RECORDS",
     "DEFAULT_PARQUET_BATCH_SIZE",
     "DEFAULT_SEC_8K_PROVIDER",
     "FINNHUB_COMPANY_NEWS_URL",
@@ -48,10 +54,12 @@ __all__ = [
     "FinnhubTokenBucket",
     "JsonHttpGetter",
     "MAX_LIVE_LOOKBACK_DAYS",
+    "emit_news_staging_drop",
     "iter_csv_news_envelopes",
     "iter_fnspid_parquet_envelopes",
     "iter_jsonl_news_envelopes",
     "iter_staged_8k_news_envelopes",
     "normalize_archive_record",
     "normalize_finnhub_item",
+    "publish_news_to_kafka",
 ]
