@@ -1,0 +1,272 @@
+"""Contract unit tests for SEC, News, and MarketBar diode envelopes (ADR-00003 Stage 3b)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+from pydantic import ValidationError
+import pytest
+
+from collectors.contracts.base import sha256_bytes
+from collectors.contracts.market import (
+    MARKET_BAR_PARQUET_COLUMNS,
+    MARKET_BAR_SCHEMA_VERSION,
+    MarketBarEnvelope,
+)
+from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
+from collectors.contracts.sec import (
+    SEC_SCHEMA_VERSION,
+    SecExhibitRecord,
+    SecFilingEnvelope,
+)
+
+
+def _utc(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 1, 15, hour, minute, 0, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Stream 1: SecFilingEnvelope
+# ---------------------------------------------------------------------------
+
+
+def test_sec_envelope_build_normalizes_and_hashes_deterministically() -> None:
+    exhibit = SecExhibitRecord(
+        exhibit_type=" ex-99.1 ",
+        description="  Press Release  ",
+        filename="ex99_1.htm",
+        sha256=sha256_bytes(b"Factory outage notice"),
+        inline_text="Factory outage notice",
+    )
+    env_a = SecFilingEnvelope.build(
+        accession_number="0000320193-26-000012",
+        cik="320193",
+        ticker=" aapl ",
+        company_name="  Apple Inc. ",
+        form_type=" 8-k ",
+        filing_date=date(2026, 1, 15),
+        accepted_at_utc=datetime(2026, 1, 15, 16, 5, 0, tzinfo=timezone(timedelta(hours=-5))),
+        ingested_at_utc=_utc(21, 10),
+        items=("Item 8.01", "Item 9.01", "Item 8.01", "  "),
+        headline="  Supply disruption notice ",
+        raw_sections={"body": "Item 8.01 Other Events..."},
+        exhibits=(exhibit,),
+    )
+    env_b = SecFilingEnvelope.build(
+        accession_number="0000320193-26-000012",
+        cik=320193,
+        ticker="AAPL",
+        company_name="Apple Inc.",
+        form_type="8-K",
+        filing_date=date(2026, 1, 15),
+        accepted_at_utc=_utc(21, 5),
+        ingested_at_utc=_utc(23, 0),  # later re-ingestion timestamp
+        items=("Item 8.01", "Item 9.01"),
+        headline="Supply disruption notice",
+        raw_sections={"body": "Item 8.01 Other Events..."},
+        exhibits=(exhibit,),
+    )
+
+    assert env_a.schema_version == SEC_SCHEMA_VERSION
+    assert env_a.cik == "0000320193"
+    assert env_a.ticker == "AAPL"
+    assert env_a.form_type == "8-K"
+    assert env_a.items == ("Item 8.01", "Item 9.01")
+    assert env_a.exhibits[0].exhibit_type == "EX-99.1"
+    assert env_a.verify_payload_sha256() is True
+    assert env_a.payload_sha256 == env_b.payload_sha256
+
+    tampered = env_a.model_copy(update={"headline": "Altered headline"})
+    assert tampered.verify_payload_sha256() is False
+
+
+def test_sec_envelope_allows_unlisted_filer_and_sidecar_exhibits() -> None:
+    sidecar = SecExhibitRecord(
+        exhibit_type="EX-10.1",
+        sha256="b" * 64,
+        artifact_relative_path="exhibits/ex10_1.txt",
+    )
+    env = SecFilingEnvelope.build(
+        accession_number="0001234567-26-000001",
+        cik="1234567",
+        ticker=None,
+        company_name="Private Foreign Issuer Ltd.",
+        form_type="20-F",
+        filing_date=date(2026, 1, 15),
+        accepted_at_utc=_utc(14, 0),
+        ingested_at_utc=_utc(14, 1),
+        exhibits=(sidecar,),
+    )
+    assert env.ticker is None
+    assert env.exhibits[0].artifact_relative_path == "exhibits/ex10_1.txt"
+    assert env.verify_payload_sha256() is True
+
+
+def test_sec_envelope_rejects_invalid_accession_cik_and_exhibit_paths() -> None:
+    with pytest.raises(ValidationError, match="accession"):
+        SecFilingEnvelope.build(
+            accession_number="BAD-ACCESSION",
+            cik="320193",
+            company_name="Apple Inc.",
+            form_type="8-K",
+            filing_date=date(2026, 1, 15),
+            accepted_at_utc=_utc(14, 0),
+            ingested_at_utc=_utc(14, 1),
+        )
+
+    with pytest.raises(ValueError, match="Invalid SEC CIK"):
+        SecFilingEnvelope.build(
+            accession_number="0000320193-26-000012",
+            cik="ABC",
+            company_name="Apple Inc.",
+            form_type="8-K",
+            filing_date=date(2026, 1, 15),
+            accepted_at_utc=_utc(14, 0),
+            ingested_at_utc=_utc(14, 1),
+        )
+
+    with pytest.raises(ValidationError, match="inline_text"):
+        SecExhibitRecord(exhibit_type="EX-10.1", sha256="c" * 64)
+
+    for unsafe in ("../escape.txt", "/etc/passwd", "sub/../../escape.txt", r"a\b.txt"):
+        with pytest.raises(ValidationError):
+            SecExhibitRecord(
+                exhibit_type="EX-10.1",
+                sha256="c" * 64,
+                artifact_relative_path=unsafe,
+            )
+
+
+# ---------------------------------------------------------------------------
+# Stream 2: NewsEnvelope
+# ---------------------------------------------------------------------------
+
+
+def test_news_envelope_build_dedup_hash_and_ticker_normalization() -> None:
+    env_a = NewsEnvelope.build(
+        source_provider=" Finnhub ",
+        external_id="  fh-9981  ",
+        published_at_utc=datetime(2026, 1, 15, 9, 30, 0, tzinfo=timezone(timedelta(hours=-5))),
+        ingested_at_utc=_utc(14, 30),
+        tickers=(" aapl ", "msft", "AAPL", ""),
+        headline="  Supplier halts wafer production  ",
+        body="Regional power outage halted fab lines.",
+    )
+    env_b = NewsEnvelope.build(
+        source_provider="finnhub",
+        published_at_utc=_utc(14, 30),
+        ingested_at_utc=_utc(15, 0),
+        tickers=("AAPL", "MSFT"),
+        headline="Supplier halts wafer production",
+        body="Regional power outage halted fab lines.",
+    )
+
+    assert env_a.schema_version == NEWS_SCHEMA_VERSION
+    assert env_a.source_provider == "finnhub"
+    assert env_a.tickers == ("AAPL", "MSFT")
+    assert env_a.external_id == "fh-9981"
+    assert env_a.source_hash == env_b.source_hash
+    assert env_a.verify_source_hash() is True
+
+    tampered = env_a.model_copy(update={"body": "Modified body"})
+    assert tampered.verify_source_hash() is False
+
+
+def test_news_envelope_headline_only_and_naive_rejection() -> None:
+    env = NewsEnvelope.build(
+        source_provider="fnspid",
+        published_at_utc=_utc(14, 0),
+        ingested_at_utc=_utc(14, 5),
+        headline="Headline only archive row",
+    )
+    assert env.body == ""
+    assert env.verify_source_hash() is True
+
+    with pytest.raises(ValueError, match="naive datetimes are forbidden"):
+        NewsEnvelope.build(
+            source_provider="fnspid",
+            published_at_utc=datetime(2026, 1, 15, 14, 0, 0),
+            ingested_at_utc=_utc(14, 5),
+            headline="Naive timestamp",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Stream 3: MarketBarEnvelope
+# ---------------------------------------------------------------------------
+
+
+def _valid_bar_kwargs() -> dict[str, Any]:
+    return {
+        "symbol": " aapl ",
+        "bar_interval": "1m",
+        "ts_utc": _utc(14, 30),
+        "ts_close_utc": _utc(14, 31),
+        "open": 185.0,
+        "high": 186.5,
+        "low": 184.5,
+        "close": 186.0,
+        "volume": 12_500,
+        "vwap": 185.75,
+        "trade_count": 94,
+        "twap_bid": 185.70,
+        "twap_ask": 185.80,
+        "mean_spread_bps": 5.38,
+        "halt_count": 1,
+        "feed_venue": " IEX_TOPS ",
+        "adjustment_basis": "unadjusted",
+        "ingested_at_utc": _utc(14, 32),
+    }
+
+
+def test_market_bar_envelope_validates_and_preserves_crossed_quotes() -> None:
+    bar = MarketBarEnvelope(**_valid_bar_kwargs())
+    assert bar.schema_version == MARKET_BAR_SCHEMA_VERSION
+    assert bar.symbol == "AAPL"
+    assert bar.feed_venue == "iex_tops"
+    assert bar.halt_count == 1
+    assert bar.adjustment_basis == "unadjusted"
+
+    # Crossed-book quote anomaly (twap_ask < twap_bid, negative spread) must be preserved
+    crossed = _valid_bar_kwargs()
+    crossed["twap_bid"] = 185.82
+    crossed["twap_ask"] = 185.78
+    crossed["mean_spread_bps"] = -2.15
+    crossed_bar = MarketBarEnvelope(**crossed)
+    assert crossed_bar.twap_ask is not None and crossed_bar.twap_bid is not None
+    assert crossed_bar.twap_ask < crossed_bar.twap_bid
+    assert crossed_bar.mean_spread_bps == -2.15
+
+
+def test_market_bar_envelope_rejects_bad_ohlc_window_or_counts() -> None:
+    bad_low = _valid_bar_kwargs()
+    bad_low["low"] = 185.5  # exceeds open=185.0
+    with pytest.raises(ValidationError, match="Bar low"):
+        MarketBarEnvelope(**bad_low)
+
+    bad_high = _valid_bar_kwargs()
+    bad_high["high"] = 185.5  # below close=186.0
+    with pytest.raises(ValidationError, match="Bar high"):
+        MarketBarEnvelope(**bad_high)
+
+    bad_window = _valid_bar_kwargs()
+    bad_window["ts_close_utc"] = _utc(14, 30)  # equal to ts_utc
+    with pytest.raises(ValidationError, match="ts_close_utc"):
+        MarketBarEnvelope(**bad_window)
+
+    bad_vol = _valid_bar_kwargs()
+    bad_vol["volume"] = -1
+    with pytest.raises(ValidationError):
+        MarketBarEnvelope(**bad_vol)
+
+    bad_halt = _valid_bar_kwargs()
+    bad_halt["halt_count"] = -1
+    with pytest.raises(ValidationError):
+        MarketBarEnvelope(**bad_halt)
+
+
+def test_market_bar_parquet_columns_match_model_fields_exact_order() -> None:
+    parquet_names = tuple(name for name, _ in MARKET_BAR_PARQUET_COLUMNS)
+    model_names = tuple(MarketBarEnvelope.model_fields.keys())
+    assert parquet_names == model_names
