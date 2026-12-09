@@ -1,10 +1,10 @@
 # ADR-00006: Market Data Public Collector — Venue Calendars, IEX TOPS 1.6 & Reference OHLCV
 
 - **Date**: 2026-12-09 06:20 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `market` / `contracts` / `kafka` / `tests`
-- **Linked Commits**: Pending
+- **Linked Commits**: [`f62388c`](../../src/collectors/contracts/venues.py), [`cce9e11`](../../src/collectors/market/iex_tops.py), [`9623941`](../../src/collectors/market/emitter.py), [`6b5ecc2`](../../src/collectors/market/runner.py)
 
 ---
 
@@ -116,15 +116,15 @@ Create a dedicated, brand-neutral `collectors.market` subpackage containing five
 
 Executed strictly one self-contained stage at a time while keeping `ADR-00006` in `PROPOSED`, then backfilled on transition to `ACCEPTED`:
 
-- **Stage `6a` — Contract Extensions & Declarative Venue Calendars** (`Pending`):
-  - Update [`src/collectors/contracts/market.py`](../../src/collectors/contracts/market.py) (widened `BarInterval`, duration helper, nullable quote/halt-only OHLC invariant), add `src/collectors/contracts/venues.yaml` and `src/collectors/contracts/venues.py`, export helpers in [`src/collectors/contracts/__init__.py`](../../src/collectors/contracts/__init__.py), update [`pyproject.toml`](../../pyproject.toml) (`PyYAML>=6.0` and package data), and add/expand `tests/contracts/test_envelopes.py` and `tests/contracts/test_venues.py`.
-- **Stage `6b` — Pluggable IEX TOPS 1.6 Decoder & Multi-Interval Bar Aggregator** (`Pending`):
-  - Add `src/collectors/market/iex_tops.py` (`IexTopsDecoder`, `StdlibIexTopsDecoder`, `aggregate_iex_events`, `IexHistCatalogClient`) and `tests/market/test_iex_tops.py` (synthetic binary `.pcap.gz` fixtures covering `0x51`, `0x54`, `0x48`, VLAN frames, symbol filtering, multi-interval aggregation, quote/halt-only bars, and crossed quotes).
-- **Stage `6c` — Daily Reference Adapter, Atomic Backfill Ledger & Parquet/Kafka Emitter** (`Pending`):
-  - Add `src/collectors/market/yfinance_ref.py`, `src/collectors/market/ledger.py`, `src/collectors/market/emitter.py`, plus offline tests `tests/market/test_yfinance_ref.py`, `tests/market/test_market_ledger.py`, and `tests/market/test_market_emitter.py`.
-- **Stage `6d` — Stateless Runner CLI & Package Exports** (`Pending`):
-  - Add `src/collectors/market/runner.py`, `src/collectors/market/__init__.py`, and `tests/market/test_market_runner.py` (including end-to-end PCAP-to-Parquet staging, ledger idempotency, and verified raw PCAP deletion).
-- **Final Backfill**: Flip `ADR-00006` and [`docs/decisions/index.md`](index.md) to `ACCEPTED` with all four stage commit hashes.
+- **Stage `6a` — Contract Extensions & Declarative Venue Calendars** ([`f62388c`](../../src/collectors/contracts/venues.py)):
+  - Updated [`src/collectors/contracts/market.py`](../../src/collectors/contracts/market.py) (widened `BarInterval`, duration helper, nullable quote/halt-only OHLC invariant), [`src/collectors/contracts/base.py`](../../src/collectors/contracts/base.py), added [`src/collectors/contracts/venues.yaml`](../../src/collectors/contracts/venues.yaml) and [`src/collectors/contracts/venues.py`](../../src/collectors/contracts/venues.py), exported helpers in [`src/collectors/contracts/__init__.py`](../../src/collectors/contracts/__init__.py), updated [`pyproject.toml`](../../pyproject.toml) (`PyYAML>=6.0` and package data), and added/expanded [`tests/contracts/test_envelopes.py`](../../tests/contracts/test_envelopes.py) and [`tests/contracts/test_venues.py`](../../tests/contracts/test_venues.py).
+- **Stage `6b` — Pluggable IEX TOPS 1.6 Decoder & Multi-Interval Bar Aggregator** ([`cce9e11`](../../src/collectors/market/iex_tops.py)):
+  - Added [`src/collectors/market/iex_tops.py`](../../src/collectors/market/iex_tops.py) (`IexTopsDecoder`, `StdlibIexTopsDecoder`, `aggregate_iex_events`, `IexHistCatalogClient`) and [`tests/market/test_iex_tops.py`](../../tests/market/test_iex_tops.py) (synthetic binary `.pcap.gz` fixtures covering `0x51`, `0x54`, `0x48`, VLAN frames, symbol filtering, multi-interval aggregation, quote/halt-only bars, and crossed quotes).
+- **Stage `6c` — Daily Reference Adapter, Atomic Backfill Ledger & Parquet/Kafka Emitter** ([`9623941`](../../src/collectors/market/emitter.py)):
+  - Added [`src/collectors/market/yfinance_ref.py`](../../src/collectors/market/yfinance_ref.py), [`src/collectors/market/ledger.py`](../../src/collectors/market/ledger.py), and [`src/collectors/market/emitter.py`](../../src/collectors/market/emitter.py), plus offline tests [`tests/market/test_yfinance_ref.py`](../../tests/market/test_yfinance_ref.py), [`tests/market/test_market_ledger.py`](../../tests/market/test_market_ledger.py), and [`tests/market/test_market_emitter.py`](../../tests/market/test_market_emitter.py).
+- **Stage `6d` — Stateless Runner CLI & Package Exports** ([`6b5ecc2`](../../src/collectors/market/runner.py)):
+  - Added [`src/collectors/market/runner.py`](../../src/collectors/market/runner.py), [`src/collectors/market/__init__.py`](../../src/collectors/market/__init__.py), and [`tests/market/test_market_runner.py`](../../tests/market/test_market_runner.py) (including end-to-end PCAP-to-Parquet staging, ledger idempotency, and verified raw PCAP deletion).
+- **Final Backfill**: Flipped `ADR-00006` and [`docs/decisions/index.md`](index.md) to `ACCEPTED` with all 4 stage hashes so downstream consumers can cut over onto `collectors.market`.
 
 ---
 
