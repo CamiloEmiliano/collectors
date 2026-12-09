@@ -10,9 +10,11 @@ import pytest
 
 from collectors.contracts.base import sha256_bytes
 from collectors.contracts.market import (
+    BAR_INTERVAL_SECONDS,
     MARKET_BAR_PARQUET_COLUMNS,
     MARKET_BAR_SCHEMA_VERSION,
     MarketBarEnvelope,
+    bar_interval_duration,
 )
 from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
 from collectors.contracts.sec import (
@@ -270,3 +272,124 @@ def test_market_bar_parquet_columns_match_model_fields_exact_order() -> None:
     parquet_names = tuple(name for name, _ in MARKET_BAR_PARQUET_COLUMNS)
     model_names = tuple(MarketBarEnvelope.model_fields.keys())
     assert parquet_names == model_names
+
+
+def test_market_bar_widened_intervals_and_duration_helper() -> None:
+    expected = {
+        "1s": 1,
+        "5s": 5,
+        "10s": 10,
+        "30s": 30,
+        "1m": 60,
+        "5m": 300,
+        "15m": 900,
+        "30m": 1800,
+        "1h": 3600,
+        "1d": 86400,
+    }
+    assert dict(BAR_INTERVAL_SECONDS) == expected
+    for interval_name, seconds in expected.items():
+        kw = _valid_bar_kwargs()
+        kw["bar_interval"] = interval_name
+        kw["ts_close_utc"] = _utc(14, 30) + timedelta(seconds=seconds)
+        bar = MarketBarEnvelope(**kw)
+        assert bar.bar_interval == interval_name
+        assert bar_interval_duration(bar.bar_interval) == timedelta(seconds=seconds)
+
+
+def test_market_bar_quote_and_halt_only_null_ohlc_invariants() -> None:
+    quote_only = MarketBarEnvelope(
+        symbol="AAPL",
+        bar_interval="1m",
+        ts_utc=_utc(14, 30),
+        ts_close_utc=_utc(14, 31),
+        volume=0,
+        trade_count=0,
+        twap_bid=185.70,
+        twap_ask=185.80,
+        mean_spread_bps=5.38,
+        halt_count=0,
+        feed_venue="iex_tops",
+        ingested_at_utc=_utc(14, 32),
+    )
+    assert quote_only.open is None
+    assert quote_only.close is None
+
+    halt_only = MarketBarEnvelope(
+        symbol="AAPL",
+        bar_interval="1s",
+        ts_utc=_utc(14, 30),
+        ts_close_utc=_utc(14, 30) + timedelta(seconds=1),
+        volume=0,
+        trade_count=0,
+        halt_count=1,
+        feed_venue="iex_tops",
+        ingested_at_utc=_utc(14, 32),
+    )
+    assert halt_only.open is None
+    assert halt_only.halt_count == 1
+
+    # Partial OHLC rejected
+    with pytest.raises(ValidationError, match="either all be present or all be None"):
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=_utc(14, 30),
+            open=185.0,
+            volume=0,
+            trade_count=0,
+            twap_bid=184.9,
+            feed_venue="iex_tops",
+            ingested_at_utc=_utc(14, 32),
+        )
+
+    # Null OHLC with trade_count > 0 / volume > 0 / vwap rejected
+    with pytest.raises(ValidationError, match="trade_count == 0"):
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=_utc(14, 30),
+            volume=0,
+            trade_count=1,
+            twap_bid=185.0,
+            feed_venue="iex_tops",
+            ingested_at_utc=_utc(14, 32),
+        )
+
+    with pytest.raises(ValidationError, match="trade_count == 0"):
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=_utc(14, 30),
+            volume=100,
+            trade_count=0,
+            twap_bid=185.0,
+            feed_venue="iex_tops",
+            ingested_at_utc=_utc(14, 32),
+        )
+
+    with pytest.raises(ValidationError, match="trade_count == 0"):
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=_utc(14, 30),
+            volume=0,
+            trade_count=0,
+            vwap=185.0,
+            twap_bid=185.0,
+            feed_venue="iex_tops",
+            ingested_at_utc=_utc(14, 32),
+        )
+
+    # Completely empty null bar rejected
+    with pytest.raises(ValidationError, match="twap_bid, twap_ask, or halt_count > 0"):
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=_utc(14, 30),
+            volume=0,
+            trade_count=0,
+            halt_count=0,
+            feed_venue="iex_tops",
+            ingested_at_utc=_utc(14, 32),
+        )

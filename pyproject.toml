@@ -15,6 +15,7 @@ authors = [
 dependencies = [
     "pydantic>=2.6.0",
     "python-dotenv>=1.0.1",
+    "PyYAML>=6.0",
 ]
 
 [project.urls]
@@ -45,4 +46,4 @@ where = ["src"]
 include = ["collectors*"]
 
 [tool.setuptools.package-data]
-collectors = ["py.typed"]
+collectors = ["py.typed", "contracts/venues.yaml"]

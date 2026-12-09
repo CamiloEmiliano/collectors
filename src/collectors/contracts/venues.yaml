@@ -1,0 +1,140 @@
+schema_version: venues.v1
+venues:
+  iex:
+    display_name: "Investors Exchange (IEX)"
+    aliases:
+      - iex_tops
+    regimes:
+      - effective_from: 2018-01-01
+        effective_until: null
+        timezone: "America/New_York"
+        sessions:
+          - name: pre_market
+            start_local: "08:00:00"
+            end_local: "09:30:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: post_market
+            start_local: "16:00:00"
+            end_local: "17:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+
+  nasdaq:
+    display_name: "Nasdaq Stock Market"
+    aliases:
+      - xnas
+    regimes:
+      - effective_from: 2018-01-01
+        effective_until: 2026-12-05
+        timezone: "America/New_York"
+        sessions:
+          - name: pre_market
+            start_local: "04:00:00"
+            end_local: "09:30:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: post_market
+            start_local: "16:00:00"
+            end_local: "20:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+      - effective_from: 2026-12-06
+        effective_until: null
+        timezone: "America/New_York"
+        sessions:
+          - name: overnight
+            start_local: "21:00:00"
+            end_local: "04:00:00"
+            open_weekdays: [sun, mon, tue, wed, thu]
+            crosses_midnight: true
+          - name: pre_market
+            start_local: "04:00:00"
+            end_local: "09:30:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: post_market
+            start_local: "16:00:00"
+            end_local: "20:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+
+  nyse_arca:
+    display_name: "NYSE Arca Equities"
+    aliases:
+      - arcx
+    regimes:
+      - effective_from: 2018-01-01
+        effective_until: 2026-12-05
+        timezone: "America/New_York"
+        sessions:
+          - name: pre_market
+            start_local: "04:00:00"
+            end_local: "09:30:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: post_market
+            start_local: "16:00:00"
+            end_local: "20:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+      - effective_from: 2026-12-06
+        effective_until: null
+        timezone: "America/New_York"
+        sessions:
+          - name: overnight
+            start_local: "21:00:00"
+            end_local: "04:00:00"
+            open_weekdays: [sun, mon, tue, wed, thu]
+            crosses_midnight: true
+          - name: pre_market
+            start_local: "04:00:00"
+            end_local: "09:30:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+          - name: post_market
+            start_local: "16:00:00"
+            end_local: "20:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false
+
+  us_consolidated:
+    display_name: "US Consolidated Equities Reference"
+    aliases:
+      - sip
+      - yfinance
+    regimes:
+      - effective_from: 2018-01-01
+        effective_until: null
+        timezone: "America/New_York"
+        sessions:
+          - name: core
+            start_local: "09:30:00"
+            end_local: "16:00:00"
+            open_weekdays: [mon, tue, wed, thu, fri]
+            crosses_midnight: false

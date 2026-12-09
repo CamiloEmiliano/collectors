@@ -11,7 +11,7 @@ staging manifests, and Kafka ingress framers:
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 import hashlib
 import json
 import math
@@ -78,6 +78,8 @@ def _canonical_json_default(value: Any) -> Any:
     if isinstance(value, datetime):
         return ensure_utc_datetime(value).isoformat().replace("+00:00", "Z")
     if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, time):
         return value.isoformat()
     if isinstance(value, Path):
         return value.as_posix()
