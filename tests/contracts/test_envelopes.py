@@ -11,10 +11,14 @@ import pytest
 from collectors.contracts.base import sha256_bytes
 from collectors.contracts.market import (
     BAR_INTERVAL_SECONDS,
+    EQUITY_SPLIT_PARQUET_COLUMNS,
+    EQUITY_SPLIT_SCHEMA_VERSION,
     MARKET_BAR_PARQUET_COLUMNS,
     MARKET_BAR_SCHEMA_VERSION,
+    EquitySplitEnvelope,
     MarketBarEnvelope,
     bar_interval_duration,
+    ratio_to_split_fraction,
 )
 from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
 from collectors.contracts.sec import (
@@ -392,4 +396,131 @@ def test_market_bar_quote_and_halt_only_null_ohlc_invariants() -> None:
             halt_count=0,
             feed_venue="iex_tops",
             ingested_at_utc=_utc(14, 32),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Stream 3b: EquitySplitEnvelope (equity_split.v1, ADR-00007 Stage 7a)
+# ---------------------------------------------------------------------------
+
+
+def test_ratio_to_split_fraction_exact_and_rejected_cases() -> None:
+    assert ratio_to_split_fraction(10.0) == (10, 1)
+    assert ratio_to_split_fraction(4) == (4, 1)
+    assert ratio_to_split_fraction(1.5) == (3, 2)
+    assert ratio_to_split_fraction(0.125) == (1, 8)
+    assert ratio_to_split_fraction(0.3333333) == (1, 3)
+    assert ratio_to_split_fraction(1.05) == (21, 20)
+
+    for bad_val in (0.0, -2.0, 1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ratio_to_split_fraction(bad_val)
+
+    with pytest.raises(ValueError):
+        ratio_to_split_fraction(True)
+
+
+def test_equity_split_envelope_forward_reverse_and_parquet_column_alignment() -> None:
+    parquet_names = tuple(name for name, _ in EQUITY_SPLIT_PARQUET_COLUMNS)
+    model_names = tuple(EquitySplitEnvelope.model_fields.keys())
+    assert parquet_names == model_names
+
+    fwd = EquitySplitEnvelope.from_ratio(
+        symbol=" nvda ",
+        cik="1045810",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        declared_date=date(2024, 5, 22),
+        accepted_at_utc=_utc(20, 15),
+        accession_number="0001045810-24-000123",
+        source_provider="yfinance_actions",
+        ingested_at_utc=_utc(21, 0),
+    )
+    assert fwd.schema_version == EQUITY_SPLIT_SCHEMA_VERSION
+    assert fwd.symbol == "NVDA"
+    assert fwd.cik == "0001045810"
+    assert (fwd.split_numerator, fwd.split_denominator) == (10, 1)
+    assert fwd.split_factor == pytest.approx(10.0)
+    assert fwd.split_type == "FORWARD_SPLIT"
+
+    # Unreduced fraction input auto-reduces via from_fraction; retrospective declared_date > ex_date allowed
+    rev = EquitySplitEnvelope.from_fraction(
+        symbol="ge",
+        cik=40545,
+        ex_date=date(2021, 8, 2),
+        split_numerator=2,
+        split_denominator=16,
+        declared_date=date(2022, 2, 11),  # retrospective 10-K XBRL filing date
+        source_provider="sec_edgar_xbrl",
+        ingested_at_utc=_utc(21, 5),
+    )
+    assert rev.symbol == "GE"
+    assert rev.cik == "0000040545"
+    assert (rev.split_numerator, rev.split_denominator) == (1, 8)
+    assert rev.split_factor == pytest.approx(0.125)
+    assert rev.split_type == "REVERSE_SPLIT"
+
+
+def test_equity_split_envelope_rejects_unreduced_unity_or_mismatched_invariants() -> None:
+    # Direct construction with unreduced 2:16 rejected
+    with pytest.raises(ValidationError, match="reduced coprime"):
+        EquitySplitEnvelope(
+            symbol="GE",
+            ex_date=date(2021, 8, 2),
+            split_numerator=2,
+            split_denominator=16,
+            split_factor=0.125,
+            split_type="REVERSE_SPLIT",
+            source_provider="reference_table",
+            ingested_at_utc=_utc(12, 0),
+        )
+
+    # 1:1 no-op rejected
+    with pytest.raises(ValidationError, match="no-op"):
+        EquitySplitEnvelope(
+            symbol="AAPL",
+            ex_date=date(2020, 8, 31),
+            split_numerator=1,
+            split_denominator=1,
+            split_factor=1.0,
+            split_type="FORWARD_SPLIT",
+            source_provider="yfinance_actions",
+            ingested_at_utc=_utc(12, 0),
+        )
+
+    # Mismatched split_type vs ratio rejected
+    with pytest.raises(ValidationError, match="contradicts ratio"):
+        EquitySplitEnvelope(
+            symbol="AAPL",
+            ex_date=date(2020, 8, 31),
+            split_numerator=4,
+            split_denominator=1,
+            split_factor=4.0,
+            split_type="REVERSE_SPLIT",
+            source_provider="yfinance_actions",
+            ingested_at_utc=_utc(12, 0),
+        )
+
+    # Mismatched split_factor rejected
+    with pytest.raises(ValidationError, match="split_factor"):
+        EquitySplitEnvelope(
+            symbol="AAPL",
+            ex_date=date(2020, 8, 31),
+            split_numerator=4,
+            split_denominator=1,
+            split_factor=3.5,
+            split_type="FORWARD_SPLIT",
+            source_provider="yfinance_actions",
+            ingested_at_utc=_utc(12, 0),
+        )
+
+    # Malformed accession_number rejected
+    with pytest.raises(ValidationError, match="accession"):
+        EquitySplitEnvelope.from_ratio(
+            symbol="AAPL",
+            ex_date=date(2020, 8, 31),
+            ratio=4.0,
+            accession_number="not-an-accession",
+            source_provider="sec_edgar_8k",
+            ingested_at_utc=_utc(12, 0),
         )

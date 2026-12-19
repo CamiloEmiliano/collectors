@@ -10,7 +10,9 @@ import pytest
 
 from collectors.config import MissingEnvVarError
 from collectors.contracts import (
+    DEFAULT_EQUITY_SPLITS_TOPIC,
     DeadLetterRecord,
+    EquitySplitEnvelope,
     InMemoryPublisher,
     KafkaEnvelopePublisher,
     MarketBarEnvelope,
@@ -20,6 +22,7 @@ from collectors.contracts import (
     partition_key_for_envelope,
     resolve_bootstrap_servers,
     resolve_dlt_topic,
+    resolve_splits_topic,
     resolve_stream_topic,
 )
 
@@ -86,6 +89,11 @@ def test_topic_and_bootstrap_resolution(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "broker1:9092, broker2:9092")
     assert resolve_bootstrap_servers() == ("broker1:9092", "broker2:9092")
 
+    monkeypatch.delenv("KAFKA_SPLITS_TOPIC", raising=False)
+    assert resolve_splits_topic() == DEFAULT_EQUITY_SPLITS_TOPIC
+    monkeypatch.setenv("KAFKA_SPLITS_TOPIC", "custom_splits_ingress")
+    assert resolve_splits_topic() == "custom_splits_ingress"
+
 
 def test_deterministic_partition_keys_and_headers() -> None:
     sec_env = _sample_sec()
@@ -101,6 +109,18 @@ def test_deterministic_partition_keys_and_headers() -> None:
     hdrs = dict(envelope_headers(sec_env))
     assert hdrs["schema_version"] == b"sec.v1"
     assert hdrs["content_sha256"] == sec_env.canonical_sha256().encode("utf-8")
+
+    split_env = EquitySplitEnvelope.from_ratio(
+        symbol="GOOGL",
+        cik="0001652044",
+        ex_date=date(2022, 7, 18),
+        ratio=20.0,
+        source_provider="yfinance_actions",
+        ingested_at_utc=_utc(15, 0),
+    )
+    assert partition_key_for_envelope(split_env) == b"GOOGL"
+    split_hdrs = dict(envelope_headers(split_env))
+    assert split_hdrs["schema_version"] == b"equity_split.v1"
 
 
 def test_in_memory_publisher_publish_dlt_and_lifecycle() -> None:

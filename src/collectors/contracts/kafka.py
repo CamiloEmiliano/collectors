@@ -7,7 +7,7 @@ from typing import Any, Callable, List, Literal, Mapping, Optional, Protocol, Se
 
 from collectors.config import optional_env, require_env_list
 from collectors.contracts.base import DiodeModel, NonEmptyStr, UtcDatetime
-from collectors.contracts.market import MarketBarEnvelope
+from collectors.contracts.market import EquitySplitEnvelope, MarketBarEnvelope
 from collectors.contracts.news import NewsEnvelope
 from collectors.contracts.sec import SecFilingEnvelope
 from collectors.contracts.staging import StreamName
@@ -27,7 +27,10 @@ KAFKA_TOPIC_ENV_OVERRIDES: Mapping[StreamName, str] = {
     "market": "KAFKA_MARKET_TOPIC",
 }
 
-DiodeEnvelope = Union[SecFilingEnvelope, NewsEnvelope, MarketBarEnvelope]
+DEFAULT_EQUITY_SPLITS_TOPIC: str = "equity_splits_raw"
+KAFKA_SPLITS_TOPIC_ENV: str = "KAFKA_SPLITS_TOPIC"
+
+DiodeEnvelope = Union[SecFilingEnvelope, NewsEnvelope, MarketBarEnvelope, EquitySplitEnvelope]
 
 
 def resolve_stream_topic(stream: StreamName) -> str:
@@ -36,6 +39,14 @@ def resolve_stream_topic(stream: StreamName) -> str:
     if override is not None:
         return override
     return DEFAULT_KAFKA_TOPICS[stream]
+
+
+def resolve_splits_topic() -> str:
+    """Resolve the Kafka ingress topic for `equity_split.v1` envelopes (honoring optional env override)."""
+    override = optional_env(KAFKA_SPLITS_TOPIC_ENV)
+    if override is not None:
+        return override
+    return DEFAULT_EQUITY_SPLITS_TOPIC
 
 
 def resolve_dlt_topic(topic: str) -> str:
