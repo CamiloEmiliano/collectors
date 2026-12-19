@@ -19,13 +19,18 @@ from collectors.contracts.base import ensure_utc_datetime, sha256_file
 from collectors.contracts.kafka import (
     EnvelopePublisher,
     PublishedMessage,
+    resolve_splits_topic,
     resolve_stream_topic,
 )
 from collectors.contracts.market import (
+    EQUITY_SPLIT_PARQUET_COLUMNS,
+    EQUITY_SPLIT_SCHEMA_VERSION,
     MARKET_BAR_PARQUET_COLUMNS,
     MARKET_BAR_SCHEMA_VERSION,
     BarInterval,
+    EquitySplitEnvelope,
     MarketBarEnvelope,
+    SplitSourceProvider,
 )
 from collectors.contracts.staging import (
     ArtifactEntry,
@@ -228,9 +233,168 @@ def publish_market_bars_to_kafka(
     return tuple(published)
 
 
+def splits_to_arrow_table(splits: Sequence[EquitySplitEnvelope]) -> Any:
+    """Convert `EquitySplitEnvelope`s into a schema-exact PyArrow Table sorted by `(symbol, ex_date)`."""
+    pa, _ = _import_pyarrow()
+    ordered = sorted(
+        splits,
+        key=lambda s: (s.symbol, s.ex_date.isoformat(), s.cik or "", s.source_provider),
+    )
+
+    fields = [
+        pa.field(name, _arrow_type_for_spec(pa, spec))
+        for name, spec in EQUITY_SPLIT_PARQUET_COLUMNS
+    ]
+    schema = pa.schema(fields)
+
+    columns: Dict[str, List[Any]] = {name: [] for name, _ in EQUITY_SPLIT_PARQUET_COLUMNS}
+    for item in ordered:
+        columns["schema_version"].append(item.schema_version)
+        columns["symbol"].append(item.symbol)
+        columns["cik"].append(item.cik)
+        columns["ex_date"].append(item.ex_date.isoformat())
+        columns["split_numerator"].append(item.split_numerator)
+        columns["split_denominator"].append(item.split_denominator)
+        columns["split_factor"].append(item.split_factor)
+        columns["split_type"].append(item.split_type)
+        columns["declared_date"].append(
+            item.declared_date.isoformat() if item.declared_date is not None else None
+        )
+        columns["accepted_at_utc"].append(item.accepted_at_utc)
+        columns["accession_number"].append(item.accession_number)
+        columns["source_provider"].append(item.source_provider)
+        columns["ingested_at_utc"].append(item.ingested_at_utc)
+
+    arrays = [
+        pa.array(columns[name], type=_arrow_type_for_spec(pa, spec))
+        for name, spec in EQUITY_SPLIT_PARQUET_COLUMNS
+    ]
+    return pa.Table.from_arrays(arrays, schema=schema)
+
+
+def write_equity_splits_parquet(
+    dest: Path | str,
+    splits: Sequence[EquitySplitEnvelope],
+    *,
+    compression: str = "zstd",
+) -> Tuple[str, int, int]:
+    """Atomically write `splits` to Parquet, verify row count, and return `(sha256, bytes, rows)`."""
+    if not splits:
+        raise ValueError("splits must contain at least one EquitySplitEnvelope")
+    _, pq = _import_pyarrow()
+    target = Path(dest)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    table = splits_to_arrow_table(splits)
+
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".tmp-{target.name}-",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            pq.write_table(table, handle, compression=compression)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+    metadata = pq.read_metadata(target)
+    if metadata.num_rows != len(splits):
+        raise RuntimeError(
+            f"Parquet verification failed for {target.name}: expected {len(splits)} rows, found {metadata.num_rows}"
+        )
+    return sha256_file(target), target.stat().st_size, len(splits)
+
+
+def emit_equity_splits_staging_drop(
+    staging_root: Path | str,
+    splits: Iterable[EquitySplitEnvelope],
+    *,
+    batch_id: str,
+    compression: str = "zstd",
+    created_at_utc: Optional[datetime] = None,
+    manifest_name: str = "manifest.json",
+) -> Tuple[Path, int]:
+    """Write canonical `equity_split.v1` Parquet artifacts and commit `StagingManifest(stream='market')`."""
+    clean_batch_id = batch_id.strip()
+    if not clean_batch_id:
+        raise ValueError("batch_id must be a non-empty string")
+
+    grouped: Dict[SplitSourceProvider, List[EquitySplitEnvelope]] = defaultdict(list)
+    for item in splits:
+        grouped[item.source_provider].append(item)
+
+    if not grouped:
+        raise ValueError("splits must yield at least one EquitySplitEnvelope to emit a staging drop")
+
+    root = Path(staging_root)
+    slug = _sanitize_slug(clean_batch_id)
+    drop_ts = _utc_now(created_at_utc)
+
+    artifacts: List[ArtifactEntry] = []
+    total_rows = 0
+    for provider, group_splits in sorted(grouped.items(), key=lambda kv: kv[0]):
+        provider_slug = _sanitize_slug(provider)
+        rel_path = f"splits/{slug}_{provider_slug}.parquet"
+        digest, byte_size, row_count = write_equity_splits_parquet(
+            root / rel_path,
+            group_splits,
+            compression=compression,
+        )
+        artifacts.append(
+            ArtifactEntry(
+                relative_path=rel_path,
+                sha256=digest,
+                byte_size=byte_size,
+                record_count=row_count,
+                envelope_schema_version=EQUITY_SPLIT_SCHEMA_VERSION,
+            )
+        )
+        total_rows += row_count
+
+    manifest = StagingManifest(
+        batch_id=clean_batch_id,
+        stream="market",
+        created_at_utc=drop_ts,
+        artifacts=tuple(artifacts),
+    )
+    manifest_path = write_staging_manifest(root, manifest, manifest_name=manifest_name)
+    return manifest_path, total_rows
+
+
+def publish_equity_splits_to_kafka(
+    splits: Iterable[EquitySplitEnvelope],
+    publisher: EnvelopePublisher,
+    *,
+    topic: Optional[str] = None,
+    flush: bool = True,
+) -> Tuple[PublishedMessage, ...]:
+    """Publish `EquitySplitEnvelope`s onto `equity_splits_raw` (or `KAFKA_SPLITS_TOPIC`) keyed by symbol."""
+    resolved_topic = (
+        topic.strip() if topic is not None and topic.strip() else resolve_splits_topic()
+    )
+    published: List[PublishedMessage] = []
+    for item in splits:
+        published.append(publisher.publish(resolved_topic, item))
+
+    if flush and published:
+        publisher.flush()
+    return tuple(published)
+
+
 __all__ = [
     "bars_to_arrow_table",
+    "emit_equity_splits_staging_drop",
     "emit_market_staging_drop",
+    "publish_equity_splits_to_kafka",
     "publish_market_bars_to_kafka",
+    "splits_to_arrow_table",
+    "write_equity_splits_parquet",
     "write_market_bars_parquet",
 ]
