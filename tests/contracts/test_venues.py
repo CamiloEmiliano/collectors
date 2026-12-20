@@ -16,8 +16,16 @@ from collectors.contracts import (
     VenueCatalog,
     classify_session,
     get_venue_regime,
+    is_venue_early_close,
+    is_venue_holiday,
+    is_venue_trading_day,
     load_venue_catalog,
+    next_venue_trading_day,
+    resolve_trade_date,
     session_bounds_utc,
+    us_equity_early_closes,
+    us_equity_holidays,
+    venue_core_close_local,
 )
 
 
@@ -162,3 +170,154 @@ def test_venue_schema_validation_rejects_bad_timezone_bounds_and_overlaps() -> N
                 )
             }
         )
+
+
+def test_us_equity_holidays_and_early_closes_match_2026_to_2028_schedule() -> None:
+    assert us_equity_holidays(2026) == frozenset(
+        {
+            date(2026, 1, 1),   # New Year's Day
+            date(2026, 1, 19),  # MLK Jr. Day
+            date(2026, 2, 16),  # Presidents' Day
+            date(2026, 4, 3),   # Good Friday
+            date(2026, 5, 25),  # Memorial Day
+            date(2026, 6, 19),  # Juneteenth
+            date(2026, 7, 3),   # Independence Day (observed Fri)
+            date(2026, 9, 7),   # Labor Day
+            date(2026, 11, 26), # Thanksgiving
+            date(2026, 12, 25), # Christmas
+        }
+    )
+    assert us_equity_early_closes(2026) == frozenset(
+        {
+            date(2026, 11, 27), # Day after Thanksgiving
+            date(2026, 12, 24), # Christmas Eve
+        }
+    )
+
+    assert us_equity_holidays(2027) == frozenset(
+        {
+            date(2027, 1, 1),
+            date(2027, 1, 18),
+            date(2027, 2, 15),
+            date(2027, 3, 26),
+            date(2027, 5, 31),
+            date(2027, 6, 18),  # Juneteenth (observed Fri)
+            date(2027, 7, 5),   # Independence Day (observed Mon)
+            date(2027, 9, 6),
+            date(2027, 11, 25),
+            date(2027, 12, 24), # Christmas (observed Fri; no separate early close)
+        }
+    )
+    assert us_equity_early_closes(2027) == frozenset({date(2027, 11, 26)})
+    # Saturday Jan 1, 2028 does NOT close Friday Dec 31, 2027.
+    assert date(2027, 12, 31) not in us_equity_holidays(2027)
+    assert is_venue_trading_day("nasdaq", date(2027, 12, 31)) is True
+    assert venue_core_close_local("nasdaq", date(2027, 12, 31)) == time(16, 0)
+
+    assert us_equity_holidays(2028) == frozenset(
+        {
+            date(2028, 1, 17),  # No Jan 1 (Sat) substitute
+            date(2028, 2, 21),
+            date(2028, 4, 14),
+            date(2028, 5, 29),
+            date(2028, 6, 19),
+            date(2028, 7, 4),
+            date(2028, 9, 4),
+            date(2028, 11, 23),
+            date(2028, 12, 25),
+        }
+    )
+    assert us_equity_early_closes(2028) == frozenset(
+        {
+            date(2028, 7, 3),   # Day before Independence Day
+            date(2028, 11, 24), # Day after Thanksgiving
+        }
+    )
+
+    # Juneteenth observed from 2022 onward only
+    assert date(2021, 6, 18) not in us_equity_holidays(2021)
+    assert date(2022, 6, 20) in us_equity_holidays(2022)
+
+
+def test_venue_holiday_unscheduled_closures_and_navigation() -> None:
+    # Unscheduled national days of mourning in venues.yaml
+    for mourning_day in (date(2018, 12, 5), date(2025, 1, 9)):
+        assert is_venue_holiday("nasdaq", mourning_day) is True
+        assert is_venue_trading_day("nasdaq", mourning_day) is False
+        assert venue_core_close_local("nasdaq", mourning_day) is None
+        assert classify_session("nasdaq", _et_to_utc(mourning_day.year, mourning_day.month, mourning_day.day, 10, 0)) == "closed"
+
+    # Regular holiday + weekend navigation
+    assert is_venue_holiday("us_consolidated", date(2026, 7, 3)) is True
+    assert is_venue_trading_day("us_consolidated", date(2026, 7, 3)) is False
+    assert next_venue_trading_day("us_consolidated", date(2026, 7, 2)) == date(2026, 7, 6)
+    assert next_venue_trading_day("us_consolidated", date(2026, 7, 3)) == date(2026, 7, 6)
+    assert next_venue_trading_day("us_consolidated", date(2026, 7, 6)) == date(2026, 7, 7)
+
+    # Early close helpers
+    assert is_venue_early_close("nasdaq", date(2026, 11, 27)) is True
+    assert is_venue_trading_day("nasdaq", date(2026, 11, 27)) is True
+    assert venue_core_close_local("nasdaq", date(2026, 11, 27)) == time(13, 0)
+    assert venue_core_close_local("nasdaq", date(2026, 11, 25)) == time(16, 0)
+
+
+def test_classify_session_holiday_eve_suspension_and_early_close_compression() -> None:
+    # Full holiday: closed across pre, core, post
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 25, 9, 30)) == "closed"
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 25, 12, 0)) == "closed"
+
+    # Holiday-eve Night Session suspension: Sunday 2027-01-17 21:30 ET before Mon MLK Day 2027-01-18 -> closed
+    assert classify_session("nasdaq", _et_to_utc(2027, 1, 17, 21, 30)) == "closed"
+    # Monday 2027-01-18 21:30 ET (MLK Day evening, ahead of open Tue 2027-01-19) -> overnight
+    assert classify_session("nasdaq", _et_to_utc(2027, 1, 18, 21, 30)) == "overnight"
+
+    # Wednesday 2027-11-24 21:30 ET (before Thanksgiving Thu 2027-11-25) -> closed
+    assert classify_session("nasdaq", _et_to_utc(2027, 11, 24, 21, 30)) == "closed"
+    # Thursday 2027-11-25 21:30 ET (Thanksgiving evening, ahead of open Black Friday 2027-11-26) -> overnight
+    assert classify_session("nasdaq", _et_to_utc(2027, 11, 25, 21, 30)) == "overnight"
+
+    # Early close Christmas Eve 2026-12-24 on Nasdaq (core ends 13:00 ET, post_market 13:00-17:00 ET)
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 24, 12, 59)) == "core"
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 24, 13, 0)) == "post_market"
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 24, 16, 59)) == "post_market"
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 24, 17, 0)) == "closed"
+    # Evening of 2026-12-24 before Christmas Day 2026-12-25 -> closed
+    assert classify_session("nasdaq", _et_to_utc(2026, 12, 24, 21, 30)) == "closed"
+
+    # Early close on IEX (core ends 13:00 ET, post_market 13:00-14:00 ET)
+    assert classify_session("iex", _et_to_utc(2026, 12, 24, 12, 59)) == "core"
+    assert classify_session("iex", _et_to_utc(2026, 12, 24, 13, 0)) == "post_market"
+    assert classify_session("iex", _et_to_utc(2026, 12, 24, 13, 59)) == "post_market"
+    assert classify_session("iex", _et_to_utc(2026, 12, 24, 14, 0)) == "closed"
+
+
+def test_resolve_trade_date_23_5_rollover_and_early_close_bounds() -> None:
+    # Post-cutover 23/5 venues roll evening >= 21:00 ET onto next trading day
+    for venue in ("nasdaq", "nyse_arca"):
+        # Sunday 2026-12-06 21:30 ET -> Monday 2026-12-07
+        assert resolve_trade_date(venue, _et_to_utc(2026, 12, 6, 21, 30)) == date(2026, 12, 7)
+        # Monday 2026-12-07 01:30 ET (after midnight) -> Monday 2026-12-07
+        assert resolve_trade_date(venue, _et_to_utc(2026, 12, 7, 1, 30)) == date(2026, 12, 7)
+        # Monday 2026-12-07 20:30 ET (clearing pause) -> Monday 2026-12-07
+        assert resolve_trade_date(venue, _et_to_utc(2026, 12, 7, 20, 30)) == date(2026, 12, 7)
+        # Monday 2026-12-07 21:00 ET (next Night Session) -> Tuesday 2026-12-08
+        assert resolve_trade_date(venue, _et_to_utc(2026, 12, 7, 21, 0)) == date(2026, 12, 8)
+        # Pre-cutover Friday 2026-12-04 21:30 ET does NOT roll over
+        assert resolve_trade_date(venue, _et_to_utc(2026, 12, 4, 21, 30)) == date(2026, 12, 4)
+
+    # Non-overnight venues never roll over
+    assert resolve_trade_date("iex", _et_to_utc(2026, 12, 7, 21, 30)) == date(2026, 12, 7)
+    assert resolve_trade_date("us_consolidated", _et_to_utc(2026, 12, 7, 21, 30)) == date(2026, 12, 7)
+
+    # Early-close session_bounds_utc on Black Friday 2026-11-27 (EST -05:00)
+    bf_open, bf_close = session_bounds_utc("us_consolidated", date(2026, 11, 27))
+    assert bf_open == datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc)
+    assert bf_close == datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+
+    nasdaq_post_open, nasdaq_post_close = session_bounds_utc("nasdaq", date(2026, 11, 27), session_name="post_market")
+    assert nasdaq_post_open == datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+    assert nasdaq_post_close == datetime(2026, 11, 27, 22, 0, tzinfo=timezone.utc)
+
+    iex_post_open, iex_post_close = session_bounds_utc("iex", date(2026, 11, 27), session_name="post_market")
+    assert iex_post_open == datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+    assert iex_post_close == datetime(2026, 11, 27, 19, 0, tzinfo=timezone.utc)

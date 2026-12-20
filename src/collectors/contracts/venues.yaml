@@ -4,6 +4,11 @@ venues:
     display_name: "Investors Exchange (IEX)"
     aliases:
       - iex_tops
+    calendar_profile: us_equities
+    early_close_core_end_local: "13:00:00"
+    unscheduled_closures:
+      - 2018-12-05
+      - 2025-01-09
     regimes:
       - effective_from: 2018-01-01
         effective_until: null
@@ -29,6 +34,11 @@ venues:
     display_name: "Nasdaq Stock Market"
     aliases:
       - xnas
+    calendar_profile: us_equities
+    early_close_core_end_local: "13:00:00"
+    unscheduled_closures:
+      - 2018-12-05
+      - 2025-01-09
     regimes:
       - effective_from: 2018-01-01
         effective_until: 2026-12-05
@@ -78,6 +88,11 @@ venues:
     display_name: "NYSE Arca Equities"
     aliases:
       - arcx
+    calendar_profile: us_equities
+    early_close_core_end_local: "13:00:00"
+    unscheduled_closures:
+      - 2018-12-05
+      - 2025-01-09
     regimes:
       - effective_from: 2018-01-01
         effective_until: 2026-12-05
@@ -128,6 +143,11 @@ venues:
     aliases:
       - sip
       - yfinance
+    calendar_profile: us_equities
+    early_close_core_end_local: "13:00:00"
+    unscheduled_closures:
+      - 2018-12-05
+      - 2025-01-09
     regimes:
       - effective_from: 2018-01-01
         effective_until: null

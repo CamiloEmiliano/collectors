@@ -75,3 +75,25 @@ def test_fetch_yfinance_daily_bars_auto_adjust_and_validation() -> None:
 
     with pytest.raises(ValueError, match="end_date"):
         fetch_yfinance_daily_bars(["AAPL"], start_date=date(2026, 1, 5), end_date=date(2026, 1, 2), fetcher=fake_fetcher)
+
+
+def test_fetch_yfinance_daily_bars_early_close_timestamps() -> None:
+    def fake_fetcher(symbols, start_dt: date, end_dt: date, auto_adjust: bool):  # type: ignore[no-untyped-def]
+        return [
+            RawDailyOhlcvRow("AAPL", date(2026, 11, 27), 220.0, 222.0, 219.5, 221.0, 15_000),
+            RawDailyOhlcvRow("AAPL", date(2026, 12, 24), 225.0, 226.0, 224.0, 225.5, 12_000),
+        ]
+
+    bars = fetch_yfinance_daily_bars(
+        ["AAPL"],
+        start_date=date(2026, 11, 1),
+        end_date=date(2026, 12, 31),
+        fetcher=fake_fetcher,
+    )
+    assert len(bars) == 2
+    # Black Friday 2026-11-27 (EST -05:00): 09:30 ET == 14:30 UTC, 13:00 ET == 18:00 UTC
+    assert bars[0].ts_utc == datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc)
+    assert bars[0].ts_close_utc == datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+    # Christmas Eve 2026-12-24 (EST -05:00): 09:30 ET == 14:30 UTC, 13:00 ET == 18:00 UTC
+    assert bars[1].ts_utc == datetime(2026, 12, 24, 14, 30, tzinfo=timezone.utc)
+    assert bars[1].ts_close_utc == datetime(2026, 12, 24, 18, 0, tzinfo=timezone.utc)
