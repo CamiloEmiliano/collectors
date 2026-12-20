@@ -1,10 +1,10 @@
 # ADR-00008: US Equity Holiday Calendar, Early-Close Compression & 23/5 Trade-Date Rollover
 
 - **Date**: 2026-12-20 07:45 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `contracts` / `market` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`f5d96d5`](../../src/collectors/contracts/venues.py), [`f5d96d5`](../../src/collectors/contracts/venues.yaml), [`f5d96d5`](../../src/collectors/contracts/__init__.py), [`f5d96d5`](../../tests/contracts/test_venues.py), [`f5d96d5`](../../tests/market/test_yfinance_ref.py)
 
 ---
 
@@ -80,3 +80,8 @@ While weekly weekday windows are necessary, production timestamp classification,
 
 - `mypy` (`strict = true`, zero errors across `src/collectors` and `tests`)
 - `pytest -q` across full `collectors/tests` suite (including [`tests/docs/test_adr_integrity.py`](../../tests/docs/test_adr_integrity.py), `tests/test_env_policy_invariants.py`, and [`tests/test_boundary_invariants.py`](../../tests/test_boundary_invariants.py)).
+
+### Stage `8a` Verification Results (`f5d96d5`)
+
+- `mypy --config-file mypy.ini src/collectors tests`: **Success — 0 issues across 51 source files**.
+- `pytest -q`: **124 passed** (including ADR integrity, env-policy, and boundary invariant checks).
