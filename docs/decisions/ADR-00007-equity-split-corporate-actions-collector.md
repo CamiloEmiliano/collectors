@@ -1,10 +1,10 @@
 # ADR-00007: Equity Split & Reverse-Split Corporate Actions Public Collector & Diode Contract
 
 - **Date**: 2026-12-19 07:38 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `market` / `contracts` / `kafka` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`c9f3221`](../../src/collectors/contracts/market.py), [`c9f3221`](../../src/collectors/contracts/kafka.py), [`a3c6386`](../../src/collectors/market/splits.py), [`81ee6fe`](../../src/collectors/market/emitter.py), [`81ee6fe`](../../src/collectors/market/runner.py)
 
 ---
 
