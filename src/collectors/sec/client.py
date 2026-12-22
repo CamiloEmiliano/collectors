@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import logging
 from pathlib import Path
 from threading import Lock
 import time
@@ -36,6 +37,7 @@ DEFAULT_SEC_RPS: float = 8.0
 SEC_COMPANY_TICKERS_URL: str = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL_TEMPLATE: str = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 _SEC_EASTERN_TZ = ZoneInfo("America/New_York")
+logger = logging.getLogger("collectors.sec.client")
 
 
 class TokenBucketRateLimiter:
@@ -288,7 +290,11 @@ def _extract_filing_exhibits(
 
         description = str(getattr(attachment, "description", "") or "").strip()
         rate_limiter.acquire()
-        text = _extract_filing_text(attachment)
+        try:
+            text = _extract_filing_text(attachment)
+        except Exception as exc:
+            logger.warning("Skipping unreadable SEC exhibit %s (%s): %s", doc_type, filename, exc)
+            continue
         if not text:
             continue
         exhibits.append(
@@ -387,9 +393,16 @@ class EdgarClient:
             self._backend.configure(user_agent=self._user_agent, local_data_dir=self._local_data_dir)
             self._backend_configured = True
 
+        clean_ident = str(identifier).strip()
+        fallback_ticker = (
+            clean_ident.upper().replace(".", "-")
+            if clean_ident and not clean_ident.isdigit()
+            else None
+        )
+
         self._rate_limiter.acquire()
         raw_objects = self._backend.fetch_company_filings(
-            str(identifier).strip(),
+            clean_ident,
             normalized_forms,
             start_date=start_date,
             end_date=end_date,
@@ -404,7 +417,11 @@ class EdgarClient:
             ).strip()
             cik = normalize_cik(getattr(obj, "cik"))
             raw_ticker = getattr(obj, "ticker", None)
-            ticker = str(raw_ticker).strip().upper() if raw_ticker else None
+            ticker = (
+                str(raw_ticker).strip().upper().replace(".", "-")
+                if raw_ticker
+                else fallback_ticker
+            )
             company_name = str(
                 getattr(obj, "company", None)
                 or getattr(obj, "company_name", "")
