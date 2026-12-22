@@ -1,10 +1,10 @@
 # ADR-00009: Resumable SEC EDGAR Batch Staging Runner, Checkpoint Ledger & CLI
 
 - **Date**: 2026-12-20 22:00 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `sec` / `contracts` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`bdba37e`](../../src/collectors/sec/runner.py), [`bdba37e`](../../src/collectors/sec/client.py), [`bdba37e`](../../src/collectors/sec/__init__.py), [`bdba37e`](../../tests/sec/test_runner.py)
 
 ---
 
