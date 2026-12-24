@@ -335,8 +335,10 @@ def extract_sec_xbrl_splits(
         return ()
 
     ingest_ts = _utc_now(ingested_at_utc)
-    # Keep earliest-filed statutory disclosure when comparative 10-K/10-Q footnotes repeat a split
-    best_by_key: Dict[Tuple[date, int, int], EquitySplitEnvelope] = {}
+    # 1. Collect all valid XBRL split facts first (before start_date/end_date slicing) so
+    #    comparative balance-sheet restatements across consecutive quarters collapse to their
+    #    earliest statutory period-end instead of leaking post-window echoes.
+    raw_candidates: List[EquitySplitEnvelope] = []
 
     for unit_entries in units_obj.values():
         if not isinstance(unit_entries, Sequence) or isinstance(unit_entries, (str, bytes)):
@@ -358,49 +360,65 @@ def extract_sec_xbrl_splits(
             ex_dt = _coerce_date(item.get("end")) or _coerce_date(item.get("start"))
             if ex_dt is None:
                 continue
-            if start_date is not None and ex_dt < start_date:
-                continue
-            if end_date is not None and ex_dt > end_date:
-                continue
 
             filed_dt = _coerce_date(item.get("filed"))
             raw_accn = str(item.get("accn") or "").strip()
             accn = raw_accn if SEC_ACCESSION_RE.match(raw_accn) else None
 
-            candidate = EquitySplitEnvelope.from_fraction(
-                symbol=clean_sym,
-                cik=resolved_cik,
-                ex_date=ex_dt,
-                split_numerator=num,
-                split_denominator=den,
-                declared_date=filed_dt,
-                accession_number=accn,
-                source_provider="sec_edgar_xbrl",
-                ingested_at_utc=ingest_ts,
+            raw_candidates.append(
+                EquitySplitEnvelope.from_fraction(
+                    symbol=clean_sym,
+                    cik=resolved_cik,
+                    ex_date=ex_dt,
+                    split_numerator=num,
+                    split_denominator=den,
+                    declared_date=filed_dt,
+                    accession_number=accn,
+                    source_provider="sec_edgar_xbrl",
+                    ingested_at_utc=ingest_ts,
+                )
             )
-            dedupe_key = (ex_dt, num, den)
-            existing = best_by_key.get(dedupe_key)
-            if existing is None:
-                best_by_key[dedupe_key] = candidate
-            else:
-                cand_rank = (
-                    candidate.declared_date or date.max,
-                    0 if candidate.accession_number is not None else 1,
-                    candidate.accession_number or "",
-                )
-                exist_rank = (
-                    existing.declared_date or date.max,
-                    0 if existing.accession_number is not None else 1,
-                    existing.accession_number or "",
-                )
-                if cand_rank < exist_rank:
-                    best_by_key[dedupe_key] = candidate
 
-    ordered = sorted(
-        best_by_key.values(),
-        key=lambda e: (e.symbol, e.ex_date.isoformat(), e.cik or ""),
-    )
-    return tuple(ordered)
+    # 2. Collapse exact-date duplicates first (earliest filed), then collapse comparative
+    #    quarter-end restatements of the same (numerator, denominator) within 370 days.
+    best_by_date: Dict[Tuple[date, int, int], EquitySplitEnvelope] = {}
+    for candidate in raw_candidates:
+        dkey = (candidate.ex_date, candidate.split_numerator, candidate.split_denominator)
+        existing = best_by_date.get(dkey)
+        if existing is None:
+            best_by_date[dkey] = candidate
+        else:
+            cand_rank = (
+                candidate.declared_date or date.max,
+                0 if candidate.accession_number is not None else 1,
+                candidate.accession_number or "",
+            )
+            exist_rank = (
+                existing.declared_date or date.max,
+                0 if existing.accession_number is not None else 1,
+                existing.accession_number or "",
+            )
+            if cand_rank < exist_rank:
+                best_by_date[dkey] = candidate
+
+    collapsed_by_ratio: Dict[Tuple[int, int], List[EquitySplitEnvelope]] = {}
+    for cand in sorted(best_by_date.values(), key=lambda e: (e.ex_date, e.declared_date or date.max)):
+        rkey = (cand.split_numerator, cand.split_denominator)
+        bucket = collapsed_by_ratio.setdefault(rkey, [])
+        if not bucket or (cand.ex_date - bucket[-1].ex_date).days > 370:
+            bucket.append(cand)
+
+    filtered: List[EquitySplitEnvelope] = []
+    for bucket in collapsed_by_ratio.values():
+        for env in bucket:
+            if start_date is not None and env.ex_date < start_date:
+                continue
+            if end_date is not None and env.ex_date > end_date:
+                continue
+            filtered.append(env)
+
+    filtered.sort(key=lambda e: (e.ex_date, e.split_numerator, e.split_denominator))
+    return tuple(filtered)
 
 
 def _extract_8k_text_and_fields(
@@ -651,17 +669,27 @@ def reconcile_equity_splits(
     envelopes: Iterable[EquitySplitEnvelope],
     *,
     sec_match_window_days: int = 10,
+    xbrl_match_window_days: int = 100,
+    authoritative_symbols: Optional[Iterable[str]] = None,
 ) -> Tuple[EquitySplitEnvelope, ...]:
     """Reconcile multi-source split observations while preserving dual-class `(cik, symbol)` identity."""
     if sec_match_window_days < 0:
         raise ValueError(f"sec_match_window_days must be >= 0, got {sec_match_window_days}")
+    if xbrl_match_window_days < 0:
+        raise ValueError(f"xbrl_match_window_days must be >= 0, got {xbrl_match_window_days}")
+
+    auth_set: Optional[frozenset[str]] = (
+        frozenset(s.strip().upper() for s in authoritative_symbols if s and s.strip())
+        if authoritative_symbols is not None
+        else None
+    )
 
     by_symbol: Dict[str, List[EquitySplitEnvelope]] = {}
     for env in envelopes:
         by_symbol.setdefault(env.symbol, []).append(env)
 
     reconciled: List[EquitySplitEnvelope] = []
-    for _sym, items in sorted(by_symbol.items(), key=lambda kv: kv[0]):
+    for sym, items in sorted(by_symbol.items(), key=lambda kv: kv[0]):
         ordered = sorted(
             items,
             key=lambda e: (
@@ -684,8 +712,13 @@ def reconcile_equity_splits(
                 if not all(_ciks_compatible(cand.cik, member.cik) for member in cluster):
                     continue
                 day_diff = abs((cand.ex_date - anchor.ex_date).days)
+                allowed_window = (
+                    xbrl_match_window_days
+                    if ("sec_edgar_xbrl" in (cand.source_provider, anchor.source_provider))
+                    else sec_match_window_days
+                )
                 if day_diff == 0 or (
-                    day_diff <= sec_match_window_days
+                    day_diff <= allowed_window
                     and (_is_sec_provider(cand.source_provider) or _is_sec_provider(anchor.source_provider))
                 ):
                     matched_cluster = cluster
@@ -697,6 +730,10 @@ def reconcile_equity_splits(
 
         for cluster in clusters:
             primary = cluster[0]
+            if auth_set is not None and sym in auth_set and _is_sec_provider(primary.source_provider):
+                # Authoritative exchange feed covered this symbol over the window with no matching split;
+                # drop orphan SEC XBRL/8-K echoes rather than inventing synthetic ex-dates.
+                continue
             merged_cik = primary.cik
             merged_declared = primary.declared_date
             merged_accepted = primary.accepted_at_utc

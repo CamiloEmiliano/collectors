@@ -281,3 +281,61 @@ def test_load_reference_splits_and_reconcile_preserves_dual_class_and_enriches_s
     assert nvda_merged.declared_date == date(2024, 5, 22)
     assert nvda_merged.accepted_at_utc == _utc(2024, 5, 22, 20, 20)
     assert nvda_merged.accession_number == "0001045810-24-000110"
+
+
+def test_extract_sec_xbrl_splits_collapses_quarterly_restatement_echoes_and_reconcile_filters_orphans() -> None:
+    ingest_ts = _utc(2026, 1, 15)
+    # Simulate TSLA 3:1 split in Aug 2022 echoed across Q3 2022..Q2 2023 XBRL period ends
+    companyfacts_tsla = {
+        "cik": 1318605,
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquityNoteStockSplitConversionRatio1": {
+                    "units": {
+                        "pure": [
+                            {"end": "2022-09-30", "val": 3.0, "accn": "0000950170-22-001001", "filed": "2022-10-24"},
+                            {"end": "2022-12-31", "val": 3.0, "accn": "0000950170-23-001002", "filed": "2023-01-31"},
+                            {"end": "2023-03-31", "val": 3.0, "accn": "0000950170-23-001003", "filed": "2023-04-24"},
+                        ]
+                    }
+                }
+            }
+        },
+    }
+    xbrl_tsla = extract_sec_xbrl_splits(
+        companyfacts_tsla,
+        symbol="TSLA",
+        start_date=date(2022, 9, 1),
+        end_date=date(2025, 12, 31),
+        ingested_at_utc=ingest_ts,
+    )
+    assert len(xbrl_tsla) == 1
+    assert xbrl_tsla[0].ex_date == date(2022, 9, 30)
+
+    # Quarter-end XBRL fact 20 days after yfinance ex_date merges into yfinance anchor;
+    # orphan SEC echo for an authoritative symbol (TSLA) is suppressed.
+    yf_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        source_provider="yfinance_actions",
+        ingested_at_utc=ingest_ts,
+    )
+    xbrl_nvda_qtr = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        cik="0001045810",
+        ex_date=date(2024, 6, 30),
+        ratio=10.0,
+        declared_date=date(2024, 8, 28),
+        accession_number="0001045810-24-000145",
+        source_provider="sec_edgar_xbrl",
+        ingested_at_utc=ingest_ts,
+    )
+    merged = reconcile_equity_splits(
+        [yf_nvda, xbrl_nvda_qtr, *xbrl_tsla],
+        authoritative_symbols=("NVDA", "TSLA"),
+    )
+    assert len(merged) == 1
+    assert merged[0].symbol == "NVDA"
+    assert merged[0].ex_date == date(2024, 6, 10)
+    assert merged[0].accession_number == "0001045810-24-000145"

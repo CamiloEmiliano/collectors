@@ -495,6 +495,7 @@ def stage_equity_splits(
     reconciled = reconcile_equity_splits(
         collected,
         sec_match_window_days=sec_match_window_days,
+        authoritative_symbols=cleaned_symbols if include_yfinance else None,
     )
     if not reconciled:
         raise ValueError("No equity split events found for the requested inputs and date range")
