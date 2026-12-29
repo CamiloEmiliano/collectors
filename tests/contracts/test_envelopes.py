@@ -524,3 +524,30 @@ def test_equity_split_envelope_rejects_unreduced_unity_or_mismatched_invariants(
             source_provider="sec_edgar_8k",
             ingested_at_utc=_utc(12, 0),
         )
+
+
+def test_massive_splits_provider_and_frozen_market_bar_v1_columns() -> None:
+    assert len(MARKET_BAR_PARQUET_COLUMNS) == 19
+
+    fwd = EquitySplitEnvelope.from_fraction(
+        symbol="nvda",
+        ex_date=date(2024, 6, 10),
+        split_numerator=10,
+        split_denominator=1,
+        source_provider="massive_splits",
+        ingested_at_utc=_utc(12, 0),
+    )
+    assert fwd.source_provider == "massive_splits"
+    assert fwd.split_type == "FORWARD_SPLIT"
+    assert (fwd.split_numerator, fwd.split_denominator) == (10, 1)
+
+    rev = EquitySplitEnvelope.from_ratio(
+        symbol="ge",
+        ex_date=date(2021, 8, 2),
+        ratio=0.125,
+        source_provider="massive_splits",
+        ingested_at_utc=_utc(12, 0),
+    )
+    assert rev.source_provider == "massive_splits"
+    assert rev.split_type == "REVERSE_SPLIT"
+    assert (rev.split_numerator, rev.split_denominator) == (1, 8)

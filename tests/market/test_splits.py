@@ -339,3 +339,85 @@ def test_extract_sec_xbrl_splits_collapses_quarterly_restatement_echoes_and_reco
     assert merged[0].symbol == "NVDA"
     assert merged[0].ex_date == date(2024, 6, 10)
     assert merged[0].accession_number == "0001045810-24-000145"
+
+
+def test_reconcile_massive_splits_priority_and_reference_table_loading(tmp_path: Path) -> None:
+    ingest_ts = _utc(2026, 1, 15)
+    massive_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        source_provider="massive_splits",
+        ingested_at_utc=ingest_ts,
+    )
+    yf_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        source_provider="yfinance_actions",
+        ingested_at_utc=ingest_ts,
+    )
+    sec_8k_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        cik="0001045810",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        declared_date=date(2024, 5, 22),
+        accepted_at_utc=_utc(2024, 5, 22, 20, 20),
+        accession_number="0001045810-24-000110",
+        source_provider="sec_edgar_8k",
+        ingested_at_utc=ingest_ts,
+    )
+    sec_xbrl_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        cik="0001045810",
+        ex_date=date(2024, 6, 30),
+        ratio=10.0,
+        declared_date=date(2024, 8, 28),
+        accession_number="0001045810-24-000145",
+        source_provider="sec_edgar_xbrl",
+        ingested_at_utc=ingest_ts,
+    )
+
+    merged = reconcile_equity_splits([sec_xbrl_nvda, yf_nvda, sec_8k_nvda, massive_nvda])
+    assert len(merged) == 1
+    assert merged[0].source_provider == "massive_splits"
+    assert merged[0].ex_date == date(2024, 6, 10)
+    assert merged[0].cik == "0001045810"
+    assert merged[0].declared_date == date(2024, 5, 22)
+    assert merged[0].accepted_at_utc == _utc(2024, 5, 22, 20, 20)
+    assert merged[0].accession_number == "0001045810-24-000110"
+
+    # Explicit reference_table override still outranks massive_splits on the same split
+    ref_nvda = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        source_provider="reference_table",
+        ingested_at_utc=ingest_ts,
+    )
+    merged_with_ref = reconcile_equity_splits([massive_nvda, ref_nvda, yf_nvda])
+    assert len(merged_with_ref) == 1
+    assert merged_with_ref[0].source_provider == "reference_table"
+
+    # load_reference_splits accepts records tagged source_provider="massive_splits"
+    ref_file = tmp_path / "massive_splits.json"
+    ref_file.write_text(
+        json.dumps(
+            [
+                {
+                    "symbol": "NVDA",
+                    "ex_date": "2024-06-10",
+                    "split_numerator": 10,
+                    "split_denominator": 1,
+                    "source_provider": "massive_splits",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_reference_splits(ref_file, ingested_at_utc=ingest_ts)
+    assert len(loaded) == 1
+    assert loaded[0].source_provider == "massive_splits"
+    assert loaded[0].symbol == "NVDA"
+    assert (loaded[0].split_numerator, loaded[0].split_denominator) == (10, 1)

@@ -50,9 +50,10 @@ _XBRL_SPLIT_CONCEPT: str = "StockholdersEquityNoteStockSplitConversionRatio1"
 
 _PROVIDER_PRIORITY: Mapping[SplitSourceProvider, int] = {
     "reference_table": 0,
-    "yfinance_actions": 1,
-    "sec_edgar_8k": 2,
-    "sec_edgar_xbrl": 3,
+    "massive_splits": 1,
+    "yfinance_actions": 2,
+    "sec_edgar_8k": 3,
+    "sec_edgar_xbrl": 4,
 }
 
 _NUMBER_WORDS: Mapping[str, int] = {

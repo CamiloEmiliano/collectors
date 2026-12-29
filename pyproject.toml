@@ -33,6 +33,9 @@ market = [
     "pyarrow>=14.0.0",
     "yfinance>=0.2.40",
 ]
+massive = [
+    "boto3>=1.34.0",
+]
 kafka = [
     "kafka-python>=2.0.2",
 ]

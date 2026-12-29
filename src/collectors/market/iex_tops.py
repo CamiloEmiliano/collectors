@@ -1,5 +1,9 @@
 """Pluggable IEX TOPS 1.6 HIST PCAP decoder, multi-interval aggregator & catalog client (ADR-00006 Stage 6b).
 
+Deprecated (ADR-00010): Active IEX TOPS collection is deprecated in favor of Massive
+Consolidated U.S. SIP Level I. This module is retained frozen strictly for ADR-00006
+compatibility and offline contract tests.
+
 Decouples binary packet decoding behind `IexTopsDecoder` while providing a zero-build
 streaming stdlib decoder (`StdlibIexTopsDecoder`) supporting gzipped and uncompressed
 libpcap captures containing Ethernet/802.1Q/IPv4/UDP/IEX-TP frames and TOPS 1.6 messages
