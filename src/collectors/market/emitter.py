@@ -8,7 +8,7 @@ stateless Kafka publishing onto `market_bars_raw` (or `KAFKA_MARKET_TOPIC`).
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -34,8 +34,15 @@ from collectors.contracts.market import (
 )
 from collectors.contracts.staging import (
     ArtifactEntry,
+    ManifestIntegrityError,
     StagingManifest,
+    verify_staging_manifest,
     write_staging_manifest,
+)
+from collectors.contracts.venues import (
+    VenueCatalog,
+    load_venue_catalog,
+    resolve_trade_date,
 )
 
 
@@ -213,6 +220,153 @@ def emit_market_staging_drop(
     return manifest_path, total_rows
 
 
+def market_bar_hive_relative_path(
+    feed_venue: str,
+    bar_interval: BarInterval,
+    trading_date: date,
+) -> str:
+    """Return canonical Hive-partitioned Parquet relative path for a market bar partition."""
+    venue_slug = _sanitize_slug(feed_venue.strip().lower())
+    if bar_interval == "1d":
+        return f"bars/feed={venue_slug}/interval=1d/year={trading_date.year:04d}/part.parquet"
+    return (
+        f"bars/feed={venue_slug}/interval={bar_interval}/"
+        f"year={trading_date.year:04d}/month={trading_date.month:02d}/"
+        f"date={trading_date.isoformat()}.parquet"
+    )
+
+
+def _resolve_bar_trade_date(bar: MarketBarEnvelope, catalog: VenueCatalog) -> date:
+    try:
+        return resolve_trade_date(bar.feed_venue, bar.ts_utc, catalog=catalog)
+    except KeyError:
+        return resolve_trade_date("us_consolidated", bar.ts_utc, catalog=catalog)
+
+
+def _coerce_utc_row_ts(raw_value: Any) -> Any:
+    if isinstance(raw_value, datetime):
+        if raw_value.tzinfo is None:
+            return raw_value.replace(tzinfo=timezone.utc)
+        return raw_value.astimezone(timezone.utc)
+    return raw_value
+
+
+def _read_market_bars_parquet(path: Path) -> List[MarketBarEnvelope]:
+    _, pq = _import_pyarrow()
+    table = pq.read_table(path)
+    expected_cols = tuple(name for name, _ in MARKET_BAR_PARQUET_COLUMNS)
+    actual_cols = tuple(table.schema.names)
+    if actual_cols != expected_cols:
+        raise ManifestIntegrityError(
+            f"Market Parquet schema mismatch in {path.name}: "
+            f"expected {expected_cols}, found {actual_cols}"
+        )
+    loaded: List[MarketBarEnvelope] = []
+    for row in table.to_pylist():
+        row["ts_utc"] = _coerce_utc_row_ts(row.get("ts_utc"))
+        if row.get("ts_close_utc") is not None:
+            row["ts_close_utc"] = _coerce_utc_row_ts(row.get("ts_close_utc"))
+        row["ingested_at_utc"] = _coerce_utc_row_ts(row.get("ingested_at_utc"))
+        loaded.append(MarketBarEnvelope.model_validate(row))
+    return loaded
+
+
+def _load_existing_market_artifacts(
+    root: Path,
+    manifest_name: str,
+) -> Dict[str, ArtifactEntry]:
+    existing_path = root / manifest_name
+    if not existing_path.is_file():
+        return {}
+    existing = verify_staging_manifest(existing_path, staging_root=root)
+    if existing.stream != "market":
+        raise ManifestIntegrityError(
+            f"Cannot merge into non-market staging manifest (stream={existing.stream!r})"
+        )
+    return {entry.relative_path: entry for entry in existing.artifacts}
+
+
+def emit_market_lake_drop(
+    staging_root: Path | str,
+    bars: Iterable[MarketBarEnvelope],
+    *,
+    batch_id: str,
+    compression: str = "zstd",
+    created_at_utc: Optional[datetime] = None,
+    manifest_name: str = "manifest.json",
+    merge_existing_manifest: bool = True,
+    merge_existing_yearly: bool = True,
+    catalog: Optional[VenueCatalog] = None,
+) -> Tuple[Path, int]:
+    """Write Hive-partitioned `market_bar.v1` Parquet files and commit a cumulative manifest."""
+    clean_batch_id = batch_id.strip()
+    if not clean_batch_id:
+        raise ValueError("batch_id must be a non-empty string")
+
+    resolved_catalog = catalog if catalog is not None else load_venue_catalog()
+    grouped: Dict[str, List[MarketBarEnvelope]] = defaultdict(list)
+    for bar in bars:
+        td = _resolve_bar_trade_date(bar, resolved_catalog)
+        rel_path = market_bar_hive_relative_path(bar.feed_venue, bar.bar_interval, td)
+        grouped[rel_path].append(bar)
+
+    if not grouped:
+        raise ValueError("bars must yield at least one MarketBarEnvelope to emit a lake drop")
+
+    root = Path(staging_root)
+    drop_ts = _utc_now(created_at_utc)
+    artifacts_by_path: Dict[str, ArtifactEntry] = (
+        _load_existing_market_artifacts(root, manifest_name)
+        if merge_existing_manifest
+        else {}
+    )
+
+    total_written_rows = 0
+    for rel_path, group_bars in sorted(grouped.items(), key=lambda item: item[0]):
+        target = root / rel_path
+        deduped: Dict[Tuple[str, datetime, BarInterval, str], MarketBarEnvelope] = {}
+        if merge_existing_yearly and group_bars[0].bar_interval == "1d" and target.is_file():
+            for existing_bar in _read_market_bars_parquet(target):
+                key = (
+                    existing_bar.symbol,
+                    existing_bar.ts_utc,
+                    existing_bar.bar_interval,
+                    existing_bar.feed_venue,
+                )
+                deduped[key] = existing_bar
+
+        for bar in group_bars:
+            key = (bar.symbol, bar.ts_utc, bar.bar_interval, bar.feed_venue)
+            deduped[key] = bar
+
+        merged_bars = list(deduped.values())
+        digest, byte_size, row_count = write_market_bars_parquet(
+            target,
+            merged_bars,
+            compression=compression,
+        )
+        artifacts_by_path[rel_path] = ArtifactEntry(
+            relative_path=rel_path,
+            sha256=digest,
+            byte_size=byte_size,
+            record_count=row_count,
+            envelope_schema_version=MARKET_BAR_SCHEMA_VERSION,
+        )
+        total_written_rows += row_count
+
+    sorted_artifacts = tuple(
+        artifacts_by_path[k] for k in sorted(artifacts_by_path.keys())
+    )
+    manifest = StagingManifest(
+        batch_id=clean_batch_id,
+        stream="market",
+        created_at_utc=drop_ts,
+        artifacts=sorted_artifacts,
+    )
+    manifest_path = write_staging_manifest(root, manifest, manifest_name=manifest_name)
+    return manifest_path, total_written_rows
+
+
 def publish_market_bars_to_kafka(
     bars: Iterable[MarketBarEnvelope],
     publisher: EnvelopePublisher,
@@ -320,6 +474,7 @@ def emit_equity_splits_staging_drop(
     compression: str = "zstd",
     created_at_utc: Optional[datetime] = None,
     manifest_name: str = "manifest.json",
+    merge_existing_manifest: bool = False,
 ) -> Tuple[Path, int]:
     """Write canonical `equity_split.v1` Parquet artifacts and commit `StagingManifest(stream='market')`."""
     clean_batch_id = batch_id.strip()
@@ -337,7 +492,11 @@ def emit_equity_splits_staging_drop(
     slug = _sanitize_slug(clean_batch_id)
     drop_ts = _utc_now(created_at_utc)
 
-    artifacts: List[ArtifactEntry] = []
+    artifacts_by_path: Dict[str, ArtifactEntry] = (
+        _load_existing_market_artifacts(root, manifest_name)
+        if merge_existing_manifest
+        else {}
+    )
     total_rows = 0
     for provider, group_splits in sorted(grouped.items(), key=lambda kv: kv[0]):
         provider_slug = _sanitize_slug(provider)
@@ -347,22 +506,23 @@ def emit_equity_splits_staging_drop(
             group_splits,
             compression=compression,
         )
-        artifacts.append(
-            ArtifactEntry(
-                relative_path=rel_path,
-                sha256=digest,
-                byte_size=byte_size,
-                record_count=row_count,
-                envelope_schema_version=EQUITY_SPLIT_SCHEMA_VERSION,
-            )
+        artifacts_by_path[rel_path] = ArtifactEntry(
+            relative_path=rel_path,
+            sha256=digest,
+            byte_size=byte_size,
+            record_count=row_count,
+            envelope_schema_version=EQUITY_SPLIT_SCHEMA_VERSION,
         )
         total_rows += row_count
 
+    sorted_artifacts = tuple(
+        artifacts_by_path[k] for k in sorted(artifacts_by_path.keys())
+    )
     manifest = StagingManifest(
         batch_id=clean_batch_id,
         stream="market",
         created_at_utc=drop_ts,
-        artifacts=tuple(artifacts),
+        artifacts=sorted_artifacts,
     )
     manifest_path = write_staging_manifest(root, manifest, manifest_name=manifest_name)
     return manifest_path, total_rows
@@ -391,7 +551,9 @@ def publish_equity_splits_to_kafka(
 __all__ = [
     "bars_to_arrow_table",
     "emit_equity_splits_staging_drop",
+    "emit_market_lake_drop",
     "emit_market_staging_drop",
+    "market_bar_hive_relative_path",
     "publish_equity_splits_to_kafka",
     "publish_market_bars_to_kafka",
     "splits_to_arrow_table",

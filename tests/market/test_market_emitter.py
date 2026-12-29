@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
 from collectors.contracts.kafka import InMemoryPublisher
 from collectors.contracts.market import (
+    EQUITY_SPLIT_SCHEMA_VERSION,
     MARKET_BAR_PARQUET_COLUMNS,
     MARKET_BAR_SCHEMA_VERSION,
+    EquitySplitEnvelope,
     MarketBarEnvelope,
 )
 from collectors.contracts.staging import verify_staging_manifest
 from collectors.market.emitter import (
     bars_to_arrow_table,
+    emit_equity_splits_staging_drop,
+    emit_market_lake_drop,
     emit_market_staging_drop,
+    market_bar_hive_relative_path,
     publish_market_bars_to_kafka,
     write_market_bars_parquet,
 )
@@ -142,3 +147,131 @@ def test_publish_market_bars_to_kafka_keys_by_symbol_and_flushes() -> None:
     assert msgs[1].key == b"AAPL"
     header_map = dict(msgs[0].headers)
     assert header_map["schema_version"] == b"market_bar.v1"
+
+
+def test_emit_market_lake_drop_hive_paths_cumulative_manifest_and_yearly_upsert(
+    tmp_path: Path,
+) -> None:
+    ingest = datetime(2026, 1, 20, 22, 0, tzinfo=timezone.utc)
+    assert (
+        market_bar_hive_relative_path("sip", "1m", date(2026, 1, 15))
+        == "bars/feed=sip/interval=1m/year=2026/month=01/date=2026-01-15.parquet"
+    )
+    assert (
+        market_bar_hive_relative_path("sip", "1d", date(2026, 1, 15))
+        == "bars/feed=sip/interval=1d/year=2026/part.parquet"
+    )
+
+    day1_bars = [
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1m",
+            ts_utc=datetime(2026, 1, 15, 14, 30, tzinfo=timezone.utc),
+            ts_close_utc=datetime(2026, 1, 15, 14, 31, tzinfo=timezone.utc),
+            open=185.0,
+            high=185.5,
+            low=184.9,
+            close=185.4,
+            volume=1000,
+            trade_count=10,
+            feed_venue="sip",
+            ingested_at_utc=ingest,
+        ),
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1d",
+            ts_utc=datetime(2026, 1, 15, 14, 30, tzinfo=timezone.utc),
+            ts_close_utc=datetime(2026, 1, 15, 21, 0, tzinfo=timezone.utc),
+            open=185.0,
+            high=186.0,
+            low=184.8,
+            close=185.9,
+            volume=1_000_000,
+            feed_venue="sip",
+            ingested_at_utc=ingest,
+        ),
+    ]
+    m1, rows1 = emit_market_lake_drop(tmp_path, day1_bars, batch_id="sip-day1")
+    assert rows1 == 2
+
+    # Day 2 adds new intraday partition, appends Jan 16 daily bar, and updates Jan 15 AAPL volume
+    day2_bars = [
+        MarketBarEnvelope(
+            symbol="MSFT",
+            bar_interval="1m",
+            ts_utc=datetime(2026, 1, 16, 14, 30, tzinfo=timezone.utc),
+            ts_close_utc=datetime(2026, 1, 16, 14, 31, tzinfo=timezone.utc),
+            open=410.0,
+            high=410.5,
+            low=409.8,
+            close=410.2,
+            volume=500,
+            trade_count=5,
+            feed_venue="sip",
+            ingested_at_utc=ingest,
+        ),
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1d",
+            ts_utc=datetime(2026, 1, 15, 14, 30, tzinfo=timezone.utc),
+            ts_close_utc=datetime(2026, 1, 15, 21, 0, tzinfo=timezone.utc),
+            open=185.0,
+            high=186.0,
+            low=184.8,
+            close=185.9,
+            volume=1_250_000,  # updated upsert
+            feed_venue="sip",
+            ingested_at_utc=ingest,
+        ),
+        MarketBarEnvelope(
+            symbol="AAPL",
+            bar_interval="1d",
+            ts_utc=datetime(2026, 1, 16, 14, 30, tzinfo=timezone.utc),
+            ts_close_utc=datetime(2026, 1, 16, 21, 0, tzinfo=timezone.utc),
+            open=186.0,
+            high=187.0,
+            low=185.5,
+            close=186.8,
+            volume=900_000,
+            feed_venue="sip",
+            ingested_at_utc=ingest,
+        ),
+    ]
+    m2, rows2 = emit_market_lake_drop(tmp_path, day2_bars, batch_id="sip-day2")
+    assert m2 == m1
+    assert rows2 == 3  # 1 new 1m row + 2 merged 1d rows in year=2026
+
+    # Merge equity splits into same lake manifest without dropping bar partitions
+    split = EquitySplitEnvelope.from_ratio(
+        symbol="NVDA",
+        ex_date=date(2024, 6, 10),
+        ratio=10.0,
+        source_provider="massive_splits",
+        ingested_at_utc=ingest,
+    )
+    emit_equity_splits_staging_drop(
+        tmp_path,
+        [split],
+        batch_id="massive-splits",
+        merge_existing_manifest=True,
+    )
+
+    manifest = verify_staging_manifest(m2, staging_root=tmp_path)
+    rel_paths = [a.relative_path for a in manifest.artifacts]
+    assert rel_paths == [
+        "bars/feed=sip/interval=1d/year=2026/part.parquet",
+        "bars/feed=sip/interval=1m/year=2026/month=01/date=2026-01-15.parquet",
+        "bars/feed=sip/interval=1m/year=2026/month=01/date=2026-01-16.parquet",
+        "splits/massive-splits_massive_splits.parquet",
+    ]
+    assert manifest.artifacts[0].record_count == 2
+    assert manifest.artifacts[3].envelope_schema_version == EQUITY_SPLIT_SCHEMA_VERSION
+
+    # Verify yearly 1d upsert preserved Jan 16 and updated Jan 15 volume
+    yearly = pq.read_table(tmp_path / rel_paths[0]).to_pylist()
+    assert [row["volume"] for row in yearly] == [1_250_000, 900_000]
+
+    # Verify Hive-partitioned intraday dataset round-trip via PyArrow
+    intraday_ds = pq.read_table(tmp_path / "bars" / "feed=sip" / "interval=1m")
+    assert intraday_ds.num_rows == 2
+    assert sorted(intraday_ds.column("symbol").to_pylist()) == ["AAPL", "MSFT"]
