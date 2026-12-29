@@ -66,6 +66,27 @@ def _coerce_trading_date(raw_index: object) -> Optional[date]:
         return None
 
 
+def to_yfinance_symbol(symbol: str) -> str:
+    """Translate canonical ticker symbols (e.g. `BRK.B`) to Yahoo Finance syntax (`BRK-B`)."""
+    return symbol.strip().upper().replace(".", "-")
+
+
+def _safe_int_volume(raw_value: object) -> int:
+    """Convert raw volume value to int, returning -1 for NaN/non-finite/missing/negative entries."""
+    if raw_value is None or isinstance(raw_value, bool):
+        return -1
+    if isinstance(raw_value, (int, float)):
+        val = float(raw_value)
+    else:
+        try:
+            val = float(str(raw_value).strip())
+        except ValueError:
+            return -1
+    if not math.isfinite(val) or val < 0.0:
+        return -1
+    return int(val)
+
+
 def _default_yfinance_fetcher(
     symbols: Sequence[str],
     start_date: date,
@@ -85,8 +106,16 @@ def _default_yfinance_fetcher(
     if not cleaned:
         return []
 
+    canonical_by_yf: Dict[str, str] = {}
+    yf_symbols: List[str] = []
+    for sym in cleaned:
+        yf_sym = to_yfinance_symbol(sym)
+        if yf_sym not in canonical_by_yf:
+            canonical_by_yf[yf_sym] = sym
+            yf_symbols.append(yf_sym)
+
     df = yf.download(
-        tickers=cleaned if len(cleaned) > 1 else cleaned[0],
+        tickers=yf_symbols if len(yf_symbols) > 1 else yf_symbols[0],
         start=start_date.isoformat(),
         end=(end_date + timedelta(days=1)).isoformat(),
         interval="1d",
@@ -104,10 +133,11 @@ def _default_yfinance_fetcher(
 
     if is_multi:
         top_levels = {str(col[0]).upper(): col[0] for col in columns}
-        for sym in cleaned:
-            raw_key = top_levels.get(sym)
+        for yf_sym in yf_symbols:
+            raw_key = top_levels.get(yf_sym)
             if raw_key is None:
                 continue
+            canonical_sym = canonical_by_yf[yf_sym]
             sub_df = df[raw_key]
             for idx, series in sub_df.iterrows():
                 td = _coerce_trading_date(idx)
@@ -115,30 +145,30 @@ def _default_yfinance_fetcher(
                     continue
                 rows.append(
                     RawDailyOhlcvRow(
-                        symbol=sym,
+                        symbol=canonical_sym,
                         trading_date=td,
                         open=float(series.get("Open", float("nan"))),
                         high=float(series.get("High", float("nan"))),
                         low=float(series.get("Low", float("nan"))),
                         close=float(series.get("Close", float("nan"))),
-                        volume=int(series.get("Volume", 0) or 0),
+                        volume=_safe_int_volume(series.get("Volume")),
                     )
                 )
     else:
-        sym = cleaned[0]
+        canonical_sym = canonical_by_yf[yf_symbols[0]]
         for idx, series in df.iterrows():
             td = _coerce_trading_date(idx)
             if td is None:
                 continue
             rows.append(
                 RawDailyOhlcvRow(
-                    symbol=sym,
+                    symbol=canonical_sym,
                     trading_date=td,
                     open=float(series.get("Open", float("nan"))),
                     high=float(series.get("High", float("nan"))),
                     low=float(series.get("Low", float("nan"))),
                     close=float(series.get("Close", float("nan"))),
-                    volume=int(series.get("Volume", 0) or 0),
+                    volume=_safe_int_volume(series.get("Volume")),
                 )
             )
     return rows
@@ -231,4 +261,5 @@ __all__ = [
     "DailyOhlcvFetcher",
     "RawDailyOhlcvRow",
     "fetch_yfinance_daily_bars",
+    "to_yfinance_symbol",
 ]

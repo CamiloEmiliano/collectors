@@ -43,6 +43,7 @@ from collectors.contracts.sec import (
     SecFilingEnvelope,
     normalize_cik,
 )
+from collectors.market.yfinance_ref import to_yfinance_symbol
 from collectors.sec.client import RawSecFiling
 
 
@@ -207,7 +208,7 @@ def _default_yfinance_splits_fetcher(symbols: Sequence[str], /) -> List[RawSplit
         sym = raw_sym.strip().upper()
         if not sym:
             continue
-        series = yf.Ticker(sym).splits
+        series = yf.Ticker(to_yfinance_symbol(sym)).splits
         if series is None or getattr(series, "empty", True):
             continue
         for idx, raw_ratio in series.items():

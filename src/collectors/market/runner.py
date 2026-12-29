@@ -392,12 +392,15 @@ def stage_yfinance_reference(
     end_date: date,
     batch_id: str,
     auto_adjust: bool = False,
+    layout: Literal["flat", "lake"] = "flat",
     fetcher: Optional[DailyOhlcvFetcher] = None,
     created_at_utc: Optional[datetime] = None,
     manifest_name: str = "manifest.json",
     feed_venue: str = DEFAULT_YFINANCE_FEED_VENUE,
 ) -> ReferenceStageResult:
     """Fetch daily reference OHLCV bars and commit a verified Parquet staging drop."""
+    if layout not in ("flat", "lake"):
+        raise ValueError(f"Unsupported layout {layout!r}; expected 'flat' or 'lake'")
     bars = fetch_yfinance_daily_bars(
         symbols,
         start_date=start_date,
@@ -406,13 +409,24 @@ def stage_yfinance_reference(
         feed_venue=feed_venue,
         fetcher=fetcher,
     )
-    manifest_path, total_bars = emit_market_staging_drop(
-        staging_root,
-        bars,
-        batch_id=batch_id,
-        created_at_utc=created_at_utc,
-        manifest_name=manifest_name,
-    )
+    if layout == "lake":
+        manifest_path, total_bars = emit_market_lake_drop(
+            staging_root,
+            bars,
+            batch_id=batch_id,
+            created_at_utc=created_at_utc,
+            manifest_name=manifest_name,
+            merge_existing_manifest=True,
+            merge_existing_yearly=True,
+        )
+    else:
+        manifest_path, total_bars = emit_market_staging_drop(
+            staging_root,
+            bars,
+            batch_id=batch_id,
+            created_at_utc=created_at_utc,
+            manifest_name=manifest_name,
+        )
     verify_staging_manifest(manifest_path, staging_root=Path(staging_root))
     return ReferenceStageResult(manifest_path=manifest_path, total_bars=total_bars)
 
@@ -1018,6 +1032,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Request total-return adjusted prices instead of unadjusted baseline prices.",
     )
+    yf_cmd.add_argument(
+        "--layout",
+        choices=("flat", "lake"),
+        default="flat",
+        help="Output staging layout (default: flat).",
+    )
 
     splits_cmd = sub.add_parser(
         "splits",
@@ -1200,6 +1220,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             end_date=args.end_date,
             batch_id=args.batch_id,
             auto_adjust=args.auto_adjust,
+            layout=args.layout,
         )
         print(f"Staged {ref_res.total_bars} daily reference bars -> {ref_res.manifest_path}")
         return 0

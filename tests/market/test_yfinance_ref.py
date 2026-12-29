@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import List, Tuple
+from pathlib import Path
+import sys
+import types
+from typing import Any, List, Tuple
 
 import pytest
 
+from collectors.contracts.staging import verify_staging_manifest
+from collectors.market.runner import stage_yfinance_reference
 from collectors.market.yfinance_ref import (
     DEFAULT_YFINANCE_FEED_VENUE,
     RawDailyOhlcvRow,
+    _safe_int_volume,
     fetch_yfinance_daily_bars,
+    to_yfinance_symbol,
 )
 
 
@@ -97,3 +104,77 @@ def test_fetch_yfinance_daily_bars_early_close_timestamps() -> None:
     # Christmas Eve 2026-12-24 (EST -05:00): 09:30 ET == 14:30 UTC, 13:00 ET == 18:00 UTC
     assert bars[1].ts_utc == datetime(2026, 12, 24, 14, 30, tzinfo=timezone.utc)
     assert bars[1].ts_close_utc == datetime(2026, 12, 24, 18, 0, tzinfo=timezone.utc)
+
+
+def test_to_yfinance_symbol_and_safe_int_volume() -> None:
+    assert to_yfinance_symbol(" brk.b ") == "BRK-B"
+    assert to_yfinance_symbol("BF.B") == "BF-B"
+    assert to_yfinance_symbol("AAPL") == "AAPL"
+
+    assert _safe_int_volume(float("nan")) == -1
+    assert _safe_int_volume(float("inf")) == -1
+    assert _safe_int_volume(-5) == -1
+    assert _safe_int_volume(None) == -1
+    assert _safe_int_volume(True) == -1
+    assert _safe_int_volume("bad") == -1
+    assert _safe_int_volume(1200.0) == 1200
+    assert _safe_int_volume("4500") == 4500
+
+
+def test_default_yfinance_fetcher_handles_class_shares_and_nan_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_tickers: List[Any] = []
+
+    class _FakeColumns:
+        nlevels = 1
+
+    class _FakeFrame:
+        empty = False
+        columns = _FakeColumns()
+
+        def iterrows(self) -> Any:
+            return iter(
+                [
+                    (date(2026, 1, 15), {"Open": 450.0, "High": 455.0, "Low": 449.0, "Close": 454.0, "Volume": 1000.0}),
+                    (date(2026, 1, 16), {"Open": 454.0, "High": 456.0, "Low": 453.0, "Close": 455.0, "Volume": float("nan")}),
+                ]
+            )
+
+    fake_yf = types.ModuleType("yfinance")
+
+    def _fake_download(**kwargs: Any) -> _FakeFrame:
+        seen_tickers.append(kwargs["tickers"])
+        return _FakeFrame()
+
+    fake_yf.download = _fake_download  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    bars = fetch_yfinance_daily_bars(
+        ["BRK.B"],
+        start_date=date(2026, 1, 15),
+        end_date=date(2026, 1, 16),
+    )
+    assert seen_tickers == ["BRK-B"]
+    assert len(bars) == 1  # NaN volume row cleanly skipped
+    assert bars[0].symbol == "BRK.B"
+    assert bars[0].volume == 1000
+
+
+def test_stage_yfinance_reference_lake_layout(tmp_path: Path) -> None:
+    res = stage_yfinance_reference(
+        tmp_path,
+        symbols=("BRK.B",),
+        start_date=date(2026, 1, 15),
+        end_date=date(2026, 1, 15),
+        batch_id="yf-lake",
+        layout="lake",
+        fetcher=lambda syms, s, e, adj: [
+            RawDailyOhlcvRow("BRK.B", date(2026, 1, 15), 450.0, 455.0, 449.0, 454.0, 10_000)
+        ],
+    )
+    assert res.total_bars == 1
+    manifest = verify_staging_manifest(res.manifest_path, staging_root=tmp_path)
+    assert [a.relative_path for a in manifest.artifacts] == [
+        "bars/feed=yfinance/interval=1d/year=2026/part.parquet"
+    ]

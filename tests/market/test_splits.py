@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
-from typing import Iterable, Sequence
+import sys
+import types
+from typing import Iterable, List, Sequence
 
 import pytest
 
@@ -421,3 +423,30 @@ def test_reconcile_massive_splits_priority_and_reference_table_loading(tmp_path:
     assert loaded[0].source_provider == "massive_splits"
     assert loaded[0].symbol == "NVDA"
     assert (loaded[0].split_numerator, loaded[0].split_denominator) == (10, 1)
+
+
+def test_default_yfinance_splits_fetcher_translates_class_share_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queried: List[str] = []
+
+    class _FakeSeries:
+        empty = False
+
+        def items(self) -> Iterable[tuple[date, float]]:
+            return [(date(2010, 1, 21), 50.0)]
+
+    class _FakeTicker:
+        def __init__(self, sym: str) -> None:
+            queried.append(sym)
+            self.splits = _FakeSeries()
+
+    fake_yf = types.ModuleType("yfinance")
+    fake_yf.Ticker = _FakeTicker  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    splits = fetch_yfinance_splits(["BRK.B"])
+    assert queried == ["BRK-B"]
+    assert len(splits) == 1
+    assert splits[0].symbol == "BRK.B"
+    assert (splits[0].split_numerator, splits[0].split_denominator) == (50, 1)

@@ -87,6 +87,7 @@ from collectors.market.yfinance_ref import (
     DailyOhlcvFetcher,
     RawDailyOhlcvRow,
     fetch_yfinance_daily_bars,
+    to_yfinance_symbol,
 )
 
 __all__ = [
@@ -160,6 +161,7 @@ __all__ = [
     "stage_massive_aggs",
     "stage_massive_splits",
     "stage_yfinance_reference",
+    "to_yfinance_symbol",
     "write_equity_splits_parquet",
     "write_market_bars_parquet",
 ]
