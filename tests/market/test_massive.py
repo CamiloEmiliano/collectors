@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import gzip
+import io
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, List, Mapping, Tuple
+import urllib.error
 
 import pytest
 
 from collectors.market.massive import (
     DEFAULT_MASSIVE_FEED_VENUE,
+    MASSIVE_API_BASE_URL,
     MASSIVE_S3_BUCKET,
     MASSIVE_S3_ENDPOINT,
+    MassiveRestClient,
     MassiveS3FlatFileClient,
     build_massive_flatfile_key,
     parse_massive_flatfile_bars,
@@ -127,3 +131,128 @@ def test_massive_s3_client_atomic_download_and_cleanup_on_error(tmp_path: Path) 
     assert not bad_target.exists()
     leftovers = list((tmp_path / "scratch").glob(".tmp-*"))
     assert leftovers == []
+
+
+def test_massive_rest_fetch_aggs_pagination_unadjusted_and_retry() -> None:
+    seen_urls: List[str] = []
+    seen_headers: List[Mapping[str, str]] = []
+    sleeps: List[float] = []
+    attempt_counter = 0
+
+    t0_ms = int(datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc).timestamp() * 1000)
+    t1_ms = int(datetime(2026, 11, 27, 14, 31, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def fake_get(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        nonlocal attempt_counter
+        seen_urls.append(url)
+        seen_headers.append(headers)
+        if attempt_counter == 0:
+            attempt_counter += 1
+            raise urllib.error.HTTPError(url, 429, "rate limited", {}, io.BytesIO(b""))  # type: ignore[arg-type]
+        if attempt_counter == 1:
+            attempt_counter += 1
+            return {
+                "results": [
+                    {"t": t0_ms, "o": 220.0, "h": 220.5, "l": 219.8, "c": 220.2, "v": 1000, "vw": 220.1, "n": 15}
+                ],
+                "next_url": f"{MASSIVE_API_BASE_URL}/v2/aggs/page2",
+            }
+        return {
+            "results": [
+                {"t": t1_ms, "o": 220.2, "h": 220.8, "l": 220.1, "c": 220.6, "v": 2000, "vw": 220.4, "n": 25}
+            ]
+        }
+
+    client = MassiveRestClient(
+        api_key="test-key",
+        backoff_seconds=0.5,
+        http_get=fake_get,
+        sleep_fn=sleeps.append,
+    )
+    assert client.base_url == MASSIVE_API_BASE_URL
+    bars = client.fetch_aggs(
+        "aapl",
+        start_date=date(2026, 11, 27),
+        end_date=date(2026, 11, 27),
+        bar_interval="1m",
+    )
+    assert len(bars) == 2
+    assert sleeps == [0.5]
+    assert "adjusted=false" in seen_urls[0]
+    assert all(h["Authorization"] == "Bearer test-key" for h in seen_headers)
+    assert bars[0].feed_venue == "sip"
+    assert bars[0].adjustment_basis == "unadjusted"
+    assert bars[0].vwap == pytest.approx(220.1)
+    assert bars[0].trade_count == 15
+    assert bars[1].vwap == pytest.approx(220.4)
+    assert bars[1].trade_count == 25
+
+    # Daily early-close bounds normalized on 1d REST fetches
+    t_day_ms = int(datetime(2026, 11, 27, 5, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def fake_daily_get(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        return {
+            "results": [
+                {"t": t_day_ms, "o": 220.0, "h": 222.0, "l": 219.5, "c": 221.0, "v": 50000, "n": 300}
+            ]
+        }
+
+    daily_client = MassiveRestClient(api_key="test-key", http_get=fake_daily_get)
+    daily_bars = daily_client.fetch_aggs(
+        "AAPL",
+        start_date=date(2026, 11, 27),
+        end_date=date(2026, 11, 27),
+        bar_interval="1d",
+    )
+    assert len(daily_bars) == 1
+    assert daily_bars[0].ts_utc == datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc)
+    assert daily_bars[0].ts_close_utc == datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+
+
+def test_massive_rest_fetch_splits_forward_reverse_fractional_and_pagination() -> None:
+    calls: List[str] = []
+
+    def fake_get(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        calls.append(url)
+        if len(calls) == 1:
+            return {
+                "results": [
+                    {"ticker": "AAPL", "execution_date": "2020-08-31", "split_from": 1, "split_to": 4},
+                    {"ticker": "LEH", "execution_date": "2008-09-10", "split_from": 1, "split_to": 1},  # no-op skipped
+                    {"ticker": "GE", "execution_date": "2021-08-02", "split_from": 8, "split_to": 1},
+                ],
+                "next_url": "/v3/reference/splits?cursor=abc",
+            }
+        return {
+            "results": [
+                {"ticker": "XYZ", "execution_date": "2015-05-01", "split_from": 1, "split_to": 3.5},
+            ]
+        }
+
+    ingest_ts = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    client = MassiveRestClient(api_key="test-key", http_get=fake_get)
+    splits = client.fetch_splits(
+        start_date=date(2008, 1, 1),
+        end_date=date(2026, 12, 31),
+        cik_by_symbol={"AAPL": "320193", "GE": "40545"},
+        ingested_at_utc=ingest_ts,
+    )
+    assert len(calls) == 2
+    assert calls[1] == f"{MASSIVE_API_BASE_URL}/v3/reference/splits?cursor=abc"
+    assert len(splits) == 3
+
+    aapl, ge, xyz = splits
+    assert aapl.symbol == "AAPL" and aapl.cik == "0000320193"
+    assert (aapl.split_numerator, aapl.split_denominator) == (4, 1)
+    assert aapl.split_type == "FORWARD_SPLIT"
+    assert aapl.source_provider == "massive_splits"
+
+    assert ge.symbol == "GE" and ge.cik == "0000040545"
+    assert (ge.split_numerator, ge.split_denominator) == (1, 8)
+    assert ge.split_type == "REVERSE_SPLIT"
+    assert ge.source_provider == "massive_splits"
+
+    assert xyz.symbol == "XYZ"
+    assert (xyz.split_numerator, xyz.split_denominator) == (7, 2)
+    assert xyz.split_factor == pytest.approx(3.5)
+    assert xyz.source_provider == "massive_splits"
