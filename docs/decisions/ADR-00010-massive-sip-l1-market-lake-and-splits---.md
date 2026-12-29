@@ -1,10 +1,10 @@
 # ADR-00010: Massive Consolidated SIP Level I Market Lake, Flat-File / REST Adapters & Splits
 
 - **Date**: 2026-12-26 23:30 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `contracts` / `market` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`32103e0`](../../src/collectors/contracts/market.py), [`a650869`](../../src/collectors/market/emitter.py), [`7f99c56`](../../src/collectors/market/massive.py), [`a6bb7ac`](../../src/collectors/market/massive.py), [`3592726`](../../src/collectors/market/runner.py), [`a21ec4c`](../../src/collectors/market/yfinance_ref.py)
 
 ---
 
