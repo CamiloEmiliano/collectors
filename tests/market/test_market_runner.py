@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 import gzip
 from pathlib import Path
 import struct
+from typing import Any, List, Mapping
 
 import pytest
 
@@ -16,11 +17,16 @@ from collectors.market import (
     IEX_PRICE_SCALE,
     IEX_TOPS_MSG_QUOTE_UPDATE,
     IEX_TOPS_MSG_TRADE_REPORT,
+    MassiveRestClient,
+    MassiveS3FlatFileClient,
     RawDailyOhlcvRow,
     ingest_iex_pcap,
+    ingest_massive_flatfiles,
     load_market_ledger,
     make_ledger_key,
     resolve_symbol_allowlist,
+    stage_massive_aggs,
+    stage_massive_splits,
     stage_yfinance_reference,
 )
 from collectors.market.runner import main as runner_main
@@ -212,3 +218,143 @@ def test_cli_iex_pcap_and_stage_yfinance_reference(tmp_path: Path, capsys: pytes
     assert ref_res.total_bars == 1
     assert verify_staging_manifest(ref_res.manifest_path, staging_root=ref_staging).stream == "market"
     assert hasattr(market_pkg, "ingest_iex_pcap")
+
+
+def _write_massive_minute_gz(dest: Path, trading_date: date, ticker: str, px: float) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dt = datetime(trading_date.year, trading_date.month, trading_date.day, 14, 30, tzinfo=timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    delta = dt - epoch
+    ns = (delta.days * 86_400 + delta.seconds) * 1_000_000_000
+    payload = (
+        "ticker,volume,open,close,high,low,window_start,transactions\n"
+        f"{ticker},500,{px:.2f},{px + 0.2:.2f},{px + 0.5:.2f},{px - 0.1:.2f},{ns},12\n"
+    )
+    dest.write_bytes(gzip.compress(payload.encode("utf-8")))
+    return dest
+
+
+def test_ingest_massive_flatfiles_local_cli_and_s3_resume_holiday_skip(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Local --source-dir mode via CLI
+    local_src = tmp_path / "flat_src" / "2026" / "01"
+    f1 = _write_massive_minute_gz(local_src / "2026-01-15.csv.gz", date(2026, 1, 15), "AAPL", 185.0)
+    f2 = _write_massive_minute_gz(local_src / "2026-01-16.csv.gz", date(2026, 1, 16), "AAPL", 186.0)
+    staging = tmp_path / "lake"
+    ledger_file = tmp_path / "state" / "massive_ledger.json"
+
+    rc = runner_main(
+        [
+            "massive-flatfiles",
+            "--source-dir",
+            str(tmp_path / "flat_src"),
+            "--staging-root",
+            str(staging),
+            "--batch-id",
+            "local-sip",
+            "--symbols",
+            "AAPL",
+            "--ledger-path",
+            str(ledger_file),
+            "--delete-raw",
+        ]
+    )
+    assert rc == 0
+    assert not f1.exists() and not f2.exists()
+    assert "Ingested 2 Massive SIP bars across 2 dates" in capsys.readouterr().out
+    manifest = verify_staging_manifest(staging / "manifest.json", staging_root=staging)
+    assert len(manifest.artifacts) == 2
+
+    # 2. Mocked S3 range mode spanning Thu Jan 15 .. Tue Jan 20, 2026
+    #    (Skips Sat Jan 17, Sun Jan 18, MLK holiday Mon Jan 19, and already-done Jan 15 & 16;
+    #     downloads only Tue Jan 20)
+    downloaded_keys: List[str] = []
+
+    def fake_dl(bucket: str, key: str, dest: Path) -> None:
+        downloaded_keys.append(key)
+        _write_massive_minute_gz(dest, date(2026, 1, 20), "AAPL", 190.0)
+
+    s3 = MassiveS3FlatFileClient(downloader=fake_dl)
+    res = ingest_massive_flatfiles(
+        staging,
+        batch_id="s3-sip",
+        start_date=date(2026, 1, 15),
+        end_date=date(2026, 1, 20),
+        scratch_dir=tmp_path / "scratch",
+        symbols=("AAPL",),
+        s3_client=s3,
+        ledger_path=ledger_file,
+        delete_raw_after_verify=True,
+    )
+    assert downloaded_keys == ["us_stocks_sip/minute_aggs_v1/2026/01/2026-01-20.csv.gz"]
+    assert res.skipped_dates == (date(2026, 1, 15), date(2026, 1, 16))
+    assert res.processed_dates == (date(2026, 1, 20),)
+    assert res.failed_dates == ()
+    assert res.raw_deleted_count == 1
+
+    # 3. continue_on_error records failed date in ledger without aborting
+    def fail_dl(bucket: str, key: str, dest: Path) -> None:
+        raise RuntimeError("s3 timeout")
+
+    res_err = ingest_massive_flatfiles(
+        staging,
+        batch_id="s3-err",
+        start_date=date(2026, 1, 21),
+        end_date=date(2026, 1, 21),
+        scratch_dir=tmp_path / "scratch",
+        s3_client=MassiveS3FlatFileClient(downloader=fail_dl),
+        ledger_path=ledger_file,
+        continue_on_error=True,
+    )
+    assert res_err.failed_dates == (date(2026, 1, 21),)
+    ledger = load_market_ledger(ledger_file)
+    failed_entry = ledger.entries[make_ledger_key("sip", date(2026, 1, 21), "1m")]
+    assert failed_entry.status == "failed"
+    assert failed_entry.error == "s3 timeout"
+
+
+def test_stage_massive_aggs_and_splits_merge_into_lake_manifest(tmp_path: Path) -> None:
+    t_ms = int(datetime(2026, 1, 22, 14, 30, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def aggs_get(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        return {
+            "results": [
+                {"t": t_ms, "o": 200.0, "h": 201.0, "l": 199.5, "c": 200.5, "v": 1500, "vw": 200.2, "n": 20}
+            ]
+        }
+
+    def splits_get(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        return {
+            "results": [
+                {"ticker": "AAPL", "execution_date": "2020-08-31", "split_from": 1, "split_to": 4}
+            ]
+        }
+
+    staging = tmp_path / "lake"
+    aggs_res = stage_massive_aggs(
+        staging,
+        symbols=("AAPL",),
+        start_date=date(2026, 1, 22),
+        end_date=date(2026, 1, 22),
+        batch_id="rest-aggs",
+        rest_client=MassiveRestClient(api_key="k", http_get=aggs_get),
+    )
+    assert aggs_res.total_bars == 1
+    assert aggs_res.symbols_processed == ("AAPL",)
+
+    splits_res = stage_massive_splits(
+        staging,
+        batch_id="rest-splits",
+        symbols=("AAPL",),
+        cik_by_symbol={"AAPL": "320193"},
+        rest_client=MassiveRestClient(api_key="k", http_get=splits_get),
+        merge_existing_manifest=True,
+    )
+    assert splits_res.total_splits == 1
+    manifest = verify_staging_manifest(staging / "manifest.json", staging_root=staging)
+    assert [a.relative_path for a in manifest.artifacts] == [
+        "bars/feed=sip/interval=1m/year=2026/month=01/date=2026-01-22.parquet",
+        "splits/rest-splits_massive_splits.parquet",
+    ]
