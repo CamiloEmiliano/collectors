@@ -9,6 +9,11 @@ from pydantic import ValidationError
 import pytest
 
 from collectors.contracts.base import sha256_bytes
+from collectors.contracts.gdelt import (
+    GDELT_EVENT_PARQUET_COLUMNS,
+    GDELT_EVENT_SCHEMA_VERSION,
+    GdeltEventEnvelope,
+)
 from collectors.contracts.market import (
     BAR_INTERVAL_SECONDS,
     EQUITY_SPLIT_PARQUET_COLUMNS,
@@ -20,7 +25,11 @@ from collectors.contracts.market import (
     bar_interval_duration,
     ratio_to_split_fraction,
 )
-from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
+from collectors.contracts.news import (
+    NEWS_PARQUET_COLUMNS,
+    NEWS_SCHEMA_VERSION,
+    NewsEnvelope,
+)
 from collectors.contracts.sec import (
     SEC_SCHEMA_VERSION,
     SecExhibitRecord,
@@ -551,3 +560,101 @@ def test_massive_splits_provider_and_frozen_market_bar_v1_columns() -> None:
     assert rev.source_provider == "massive_splits"
     assert rev.split_type == "REVERSE_SPLIT"
     assert (rev.split_numerator, rev.split_denominator) == (1, 8)
+
+
+# ---------------------------------------------------------------------------
+# Stream 4: NEWS_PARQUET_COLUMNS & GdeltEventEnvelope (ADR-00011 Stage 11a)
+# ---------------------------------------------------------------------------
+
+
+def test_news_parquet_columns_match_model_fields_exact_order() -> None:
+    parquet_names = tuple(name for name, _ in NEWS_PARQUET_COLUMNS)
+    model_names = tuple(NewsEnvelope.model_fields.keys())
+    assert len(NEWS_PARQUET_COLUMNS) == 10
+    assert parquet_names == model_names
+
+
+def test_gdelt_event_envelope_validation_normalization_and_columns() -> None:
+    parquet_names = tuple(name for name, _ in GDELT_EVENT_PARQUET_COLUMNS)
+    model_names = tuple(GdeltEventEnvelope.model_fields.keys())
+    assert len(GDELT_EVENT_PARQUET_COLUMNS) == 30
+    assert parquet_names == model_names
+
+    evt = GdeltEventEnvelope(
+        global_event_id=1084920011,
+        event_date="2022-10-07",
+        added_at_utc=_utc(14, 15),
+        ingested_at_utc=_utc(14, 20),
+        actor1_code=" usa ",
+        actor1_name=" United States ",
+        actor1_country_code=" usa ",
+        actor1_type_code=" gov ",
+        actor2_code=" chn ",
+        actor2_name=" China ",
+        actor2_country_code=" chn ",
+        actor2_type_code=" bus ",
+        is_root_event=True,
+        event_code=" 163 ",
+        event_base_code=" 163 ",
+        event_root_code=" 16 ",
+        quad_class=4,
+        goldstein_scale=-8.0,
+        num_mentions=42,
+        num_sources=11,
+        num_articles=38,
+        avg_tone=-4.25,
+        action_geo_type=1,
+        action_geo_fullname=" China ",
+        action_geo_country_code=" ch ",
+        action_geo_adm1_code=" ch22 ",
+        action_geo_lat=39.9042,
+        action_geo_lon=116.4074,
+        source_url=" https://example.org/export-controls ",
+    )
+
+    assert evt.schema_version == GDELT_EVENT_SCHEMA_VERSION
+    assert evt.actor1_code == "USA"
+    assert evt.actor1_name == "United States"
+    assert evt.actor2_type_code == "BUS"
+    assert evt.event_code == "163"
+    assert evt.event_root_code == "16"
+    assert evt.action_geo_country_code == "CH"
+    assert evt.action_geo_adm1_code == "CH22"
+    assert evt.source_url == "https://example.org/export-controls"
+
+
+def test_gdelt_event_envelope_rejects_out_of_range_fields() -> None:
+    base: dict[str, Any] = {
+        "global_event_id": 12345,
+        "event_date": "2022-10-07",
+        "added_at_utc": _utc(14, 15),
+        "ingested_at_utc": _utc(14, 20),
+        "is_root_event": True,
+        "event_code": "163",
+        "event_root_code": "16",
+        "quad_class": 4,
+        "num_mentions": 10,
+        "num_sources": 3,
+        "num_articles": 8,
+    }
+
+    with pytest.raises(ValidationError, match="event_date"):
+        GdeltEventEnvelope(**{**base, "event_date": "20221007"})
+
+    with pytest.raises(ValidationError):
+        GdeltEventEnvelope(**{**base, "quad_class": 5})
+
+    with pytest.raises(ValidationError, match="goldstein_scale"):
+        GdeltEventEnvelope(**{**base, "goldstein_scale": -12.0})
+
+    with pytest.raises(ValidationError, match="avg_tone"):
+        GdeltEventEnvelope(**{**base, "avg_tone": 105.0})
+
+    with pytest.raises(ValidationError, match="action_geo_lat"):
+        GdeltEventEnvelope(**{**base, "action_geo_lat": 95.0})
+
+    with pytest.raises(ValidationError, match="action_geo_lon"):
+        GdeltEventEnvelope(**{**base, "action_geo_lon": -190.0})
+
+    with pytest.raises(ValidationError):
+        GdeltEventEnvelope(**{**base, "global_event_id": 0})

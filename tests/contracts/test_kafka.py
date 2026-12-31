@@ -13,6 +13,7 @@ from collectors.contracts import (
     DEFAULT_EQUITY_SPLITS_TOPIC,
     DeadLetterRecord,
     EquitySplitEnvelope,
+    GdeltEventEnvelope,
     InMemoryPublisher,
     KafkaEnvelopePublisher,
     MarketBarEnvelope,
@@ -73,14 +74,18 @@ def test_topic_and_bootstrap_resolution(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("KAFKA_SEC_TOPIC", raising=False)
     monkeypatch.delenv("KAFKA_NEWS_TOPIC", raising=False)
     monkeypatch.delenv("KAFKA_MARKET_TOPIC", raising=False)
+    monkeypatch.delenv("KAFKA_GDELT_TOPIC", raising=False)
 
     assert resolve_stream_topic("sec") == "sec_filings_raw"
     assert resolve_stream_topic("news") == "financial_news_raw"
     assert resolve_stream_topic("market") == "market_bars_raw"
+    assert resolve_stream_topic("gdelt") == "gdelt_events_raw"
     assert resolve_dlt_topic("sec_filings_raw") == "sec_filings_raw.dlt"
 
     monkeypatch.setenv("KAFKA_NEWS_TOPIC", "custom_news_ingress")
     assert resolve_stream_topic("news") == "custom_news_ingress"
+    monkeypatch.setenv("KAFKA_GDELT_TOPIC", "custom_gdelt_ingress")
+    assert resolve_stream_topic("gdelt") == "custom_gdelt_ingress"
 
     monkeypatch.delenv("KAFKA_BOOTSTRAP_SERVERS", raising=False)
     with pytest.raises(MissingEnvVarError, match="KAFKA_BOOTSTRAP_SERVERS"):
@@ -121,6 +126,23 @@ def test_deterministic_partition_keys_and_headers() -> None:
     assert partition_key_for_envelope(split_env) == b"GOOGL"
     split_hdrs = dict(envelope_headers(split_env))
     assert split_hdrs["schema_version"] == b"equity_split.v1"
+
+    gdelt_env = GdeltEventEnvelope(
+        global_event_id=987654321,
+        event_date="2023-11-19",
+        added_at_utc=_utc(16, 0),
+        ingested_at_utc=_utc(16, 5),
+        is_root_event=True,
+        event_code="163",
+        event_root_code="16",
+        quad_class=4,
+        num_mentions=25,
+        num_sources=4,
+        num_articles=20,
+    )
+    assert partition_key_for_envelope(gdelt_env) == b"987654321"
+    gdelt_hdrs = dict(envelope_headers(gdelt_env))
+    assert gdelt_hdrs["schema_version"] == b"gdelt_event.v1"
 
 
 def test_in_memory_publisher_publish_dlt_and_lifecycle() -> None:

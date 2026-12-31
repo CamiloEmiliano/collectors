@@ -22,6 +22,12 @@ from collectors.contracts.base import (
     sha256_file,
     validate_sha256_hex,
 )
+from collectors.contracts.gdelt import (
+    GDELT_EVENT_PARQUET_COLUMNS,
+    GDELT_EVENT_SCHEMA_VERSION,
+    GdeltEventEnvelope,
+    QuadClass,
+)
 from collectors.contracts.kafka import (
     DEFAULT_EQUITY_SPLITS_TOPIC,
     DEFAULT_KAFKA_TOPICS,
@@ -57,6 +63,7 @@ from collectors.contracts.market import (
     ratio_to_split_fraction,
 )
 from collectors.contracts.news import (
+    NEWS_PARQUET_COLUMNS,
     NEWS_SCHEMA_VERSION,
     NewsEnvelope,
     compute_news_source_hash,
@@ -124,6 +131,9 @@ __all__ = [
     "EnvelopePublisher",
     "EquitySplitEnvelope",
     "FiniteFloat",
+    "GDELT_EVENT_PARQUET_COLUMNS",
+    "GDELT_EVENT_SCHEMA_VERSION",
+    "GdeltEventEnvelope",
     "InMemoryPublisher",
     "KAFKA_SPLITS_TOPIC_ENV",
     "KAFKA_TOPIC_ENV_OVERRIDES",
@@ -133,11 +143,13 @@ __all__ = [
     "MARKET_BAR_SCHEMA_VERSION",
     "ManifestIntegrityError",
     "MarketBarEnvelope",
+    "NEWS_PARQUET_COLUMNS",
     "NEWS_SCHEMA_VERSION",
     "NewsEnvelope",
     "NonEmptyStr",
     "PositiveFiniteFloat",
     "PublishedMessage",
+    "QuadClass",
     "SEC_ACCESSION_RE",
     "SEC_SCHEMA_VERSION",
     "SHA256Hex",

@@ -7,6 +7,7 @@ from typing import Any, Callable, List, Literal, Mapping, Optional, Protocol, Se
 
 from collectors.config import optional_env, require_env_list
 from collectors.contracts.base import DiodeModel, NonEmptyStr, UtcDatetime
+from collectors.contracts.gdelt import GdeltEventEnvelope
 from collectors.contracts.market import EquitySplitEnvelope, MarketBarEnvelope
 from collectors.contracts.news import NewsEnvelope
 from collectors.contracts.sec import SecFilingEnvelope
@@ -19,18 +20,26 @@ DEFAULT_KAFKA_TOPICS: Mapping[StreamName, str] = {
     "sec": "sec_filings_raw",
     "news": "financial_news_raw",
     "market": "market_bars_raw",
+    "gdelt": "gdelt_events_raw",
 }
 
 KAFKA_TOPIC_ENV_OVERRIDES: Mapping[StreamName, str] = {
     "sec": "KAFKA_SEC_TOPIC",
     "news": "KAFKA_NEWS_TOPIC",
     "market": "KAFKA_MARKET_TOPIC",
+    "gdelt": "KAFKA_GDELT_TOPIC",
 }
 
 DEFAULT_EQUITY_SPLITS_TOPIC: str = "equity_splits_raw"
 KAFKA_SPLITS_TOPIC_ENV: str = "KAFKA_SPLITS_TOPIC"
 
-DiodeEnvelope = Union[SecFilingEnvelope, NewsEnvelope, MarketBarEnvelope, EquitySplitEnvelope]
+DiodeEnvelope = Union[
+    SecFilingEnvelope,
+    NewsEnvelope,
+    MarketBarEnvelope,
+    EquitySplitEnvelope,
+    GdeltEventEnvelope,
+]
 
 
 def resolve_stream_topic(stream: StreamName) -> str:
@@ -69,6 +78,8 @@ def partition_key_for_envelope(envelope: DiodeEnvelope) -> bytes:
     if isinstance(envelope, NewsEnvelope):
         key_text = envelope.tickers[0] if envelope.tickers else envelope.source_hash
         return key_text.encode("utf-8")
+    if isinstance(envelope, GdeltEventEnvelope):
+        return str(envelope.global_event_id).encode("utf-8")
     return envelope.symbol.encode("utf-8")
 
 

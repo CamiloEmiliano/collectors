@@ -22,7 +22,7 @@ from collectors.contracts.sec import validate_relative_artifact_path
 
 
 MANIFEST_SCHEMA_VERSION: Literal["manifest.v1"] = "manifest.v1"
-StreamName = Literal["sec", "news", "market"]
+StreamName = Literal["sec", "news", "market", "gdelt"]
 
 
 class ManifestIntegrityError(RuntimeError):

@@ -19,6 +19,19 @@ from collectors.contracts.base import (
 
 NEWS_SCHEMA_VERSION: Literal["news.v1"] = "news.v1"
 
+NEWS_PARQUET_COLUMNS: Tuple[Tuple[str, str], ...] = (
+    ("schema_version", "string"),
+    ("source_provider", "string"),
+    ("external_id", "string"),
+    ("published_at_utc", "timestamp[ns, tz=UTC]"),
+    ("ingested_at_utc", "timestamp[ns, tz=UTC]"),
+    ("tickers", "list<string>"),
+    ("headline", "string"),
+    ("body", "string"),
+    ("source_url", "string"),
+    ("source_hash", "string"),
+)
+
 
 def compute_news_source_hash(
     *,

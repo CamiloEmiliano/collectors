@@ -83,6 +83,15 @@ def test_atomic_drop_and_manifest_roundtrip_verification(tmp_path: Path) -> None
     assert entry_ndjson.record_count == 2
     assert list(staging_root.rglob(".tmp-*")) == []
 
+    # Verify gdelt stream is accepted in StagingManifest (ADR-00011 Stage 11a)
+    gdelt_manifest = StagingManifest(
+        batch_id="batch-gdelt-001",
+        stream="gdelt",
+        created_at_utc=_utc(21, 15),
+        artifacts=(entry_json,),
+    )
+    assert gdelt_manifest.stream == "gdelt"
+
 
 def test_verify_staging_manifest_detects_tampering_size_and_missing_files(tmp_path: Path) -> None:
     staging_root = tmp_path / "drop"
