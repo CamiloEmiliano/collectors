@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+import io
 import json
 from pathlib import Path
+from typing import Iterator, List, TextIO
 
 import pytest
 
@@ -13,8 +16,10 @@ from collectors.contracts.news import NEWS_SCHEMA_VERSION
 from collectors.news import (
     DEFAULT_FNSPID_PROVIDER,
     DEFAULT_SEC_8K_PROVIDER,
+    NewsArchiveFilter,
     iter_csv_news_envelopes,
     iter_fnspid_parquet_envelopes,
+    iter_http_csv_news_envelopes,
     iter_jsonl_news_envelopes,
     iter_staged_8k_news_envelopes,
     normalize_archive_record,
@@ -192,3 +197,135 @@ def test_iter_fnspid_parquet_envelopes_streams_real_parquet(tmp_path: Path) -> N
         list(iter_fnspid_parquet_envelopes(parquet_path, batch_size=0))
     with pytest.raises(FileNotFoundError):
         list(iter_fnspid_parquet_envelopes(tmp_path / "missing.parquet"))
+
+
+def test_news_archive_filter_clips_dates_symbols_and_ignores_redundant_summaries(
+    tmp_path: Path,
+) -> None:
+    ingested = _utc()
+    archive_filter = NewsArchiveFilter.build(
+        start_date=date(2019, 1, 1),
+        end_date=date(2023, 12, 31),
+        symbols=("aapl", "nvda"),
+    )
+
+    csv_path = tmp_path / "nasdaq_exteral_data.csv"
+    fieldnames = [
+        "Date",
+        "Article_title",
+        "Stock_symbol",
+        "Url",
+        "Publisher",
+        "Article",
+        "Lsa_summary",
+        "Luhn_summary",
+        "Textrank_summary",
+        "Lexrank_summary",
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        # Out-of-window date (2017)
+        writer.writerow(
+            {
+                "Date": "2017-12-31 00:00:00 UTC",
+                "Article_title": "Too early",
+                "Stock_symbol": "AAPL",
+                "Url": "https://example.com/old",
+                "Publisher": "Nasdaq",
+                "Article": "Old article body.",
+                "Lsa_summary": "Redundant LSA summary",
+                "Luhn_summary": "Redundant Luhn summary",
+                "Textrank_summary": "Redundant TextRank summary",
+                "Lexrank_summary": "Redundant LexRank summary",
+            }
+        )
+        # Non-matching symbol
+        writer.writerow(
+            {
+                "Date": "2022-05-01 00:00:00 UTC",
+                "Article_title": "Wrong ticker",
+                "Stock_symbol": "ZZZZ",
+                "Url": "https://example.com/other",
+                "Publisher": "Nasdaq",
+                "Article": "Other company body.",
+                "Lsa_summary": "Redundant",
+            }
+        )
+        # Matching row with co-mentioned ticker (must preserve full tickers tuple & drop summary bloat)
+        writer.writerow(
+            {
+                "Date": "2022-10-07 00:00:00 UTC",
+                "Article_title": "Chip export controls hit GPU supply",
+                "Stock_symbol": "nvda, tsm",
+                "Url": "https://example.com/match",
+                "Publisher": "Benzinga",
+                "Article": "Export rules restrict high-end accelerators.",
+                "Lsa_summary": "LSA noise",
+                "Luhn_summary": "Luhn noise",
+                "Textrank_summary": "TextRank noise",
+                "Lexrank_summary": "LexRank noise",
+            }
+        )
+
+    envs = list(
+        iter_csv_news_envelopes(
+            csv_path,
+            ingested_at_utc=ingested,
+            archive_filter=archive_filter,
+        )
+    )
+    assert len(envs) == 1
+    assert envs[0].headline == "Chip export controls hit GPU supply"
+    assert envs[0].body == "Export rules restrict high-end accelerators."
+    assert envs[0].tickers == ("NVDA", "TSM")
+    assert envs[0].source_provider == "benzinga"
+
+    with pytest.raises(ValueError, match="start_date"):
+        NewsArchiveFilter.build(start_date=date(2024, 1, 1), end_date=date(2023, 1, 1))
+    with pytest.raises(ValueError, match="non-empty ticker"):
+        NewsArchiveFilter.build(symbols=("  ", ""))
+
+
+def test_iter_http_csv_news_envelopes_streams_via_injectable_opener() -> None:
+    csv_payload = (
+        "Date,Article_title,Stock_symbol,Url,Publisher,Article\n"
+        "2018-07-06 00:00:00 UTC,Tariffs take effect,CAT,https://example.com/1,Nasdaq,Section 301 tariffs begin.\n"
+        "2024-02-01 00:00:00 UTC,Post-window row,CAT,https://example.com/2,Nasdaq,After cutoff.\n"
+    )
+    requested: List[tuple[str, float]] = []
+
+    @contextmanager
+    def _stub_opener(url: str, timeout_seconds: float) -> Iterator[TextIO]:
+        requested.append((url, timeout_seconds))
+        yield io.StringIO(csv_payload)
+
+    flt = NewsArchiveFilter.build(
+        start_date=date(2018, 1, 1),
+        end_date=date(2023, 12, 31),
+        symbols=("CAT",),
+    )
+    envs = list(
+        iter_http_csv_news_envelopes(
+            "https://example.org/fnspid/All_external.csv",
+            ingested_at_utc=_utc(),
+            archive_filter=flt,
+            timeout_seconds=15.0,
+            stream_opener=_stub_opener,
+        )
+    )
+    assert requested == [("https://example.org/fnspid/All_external.csv", 15.0)]
+    assert len(envs) == 1
+    assert envs[0].tickers == ("CAT",)
+    assert envs[0].published_at_utc == datetime(2018, 7, 6, 0, 0, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(ValueError, match="http://"):
+        list(iter_http_csv_news_envelopes("ftp://example.org/bad.csv", stream_opener=_stub_opener))
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        list(
+            iter_http_csv_news_envelopes(
+                "https://example.org/ok.csv",
+                timeout_seconds=0.0,
+                stream_opener=_stub_opener,
+            )
+        )

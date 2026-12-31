@@ -8,12 +8,30 @@ word-count, or equity-universe filtering.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import io
 import json
 from pathlib import Path
 import re
-from typing import Any, Iterator, List, Mapping, Optional, Sequence, Tuple
+import sys
+from typing import (
+    Any,
+    ContextManager,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    TextIO,
+    Tuple,
+)
+from urllib.request import Request, urlopen
 
 from collectors.contracts.base import ensure_utc_datetime
 from collectors.contracts.news import NewsEnvelope
@@ -22,6 +40,8 @@ DEFAULT_ARCHIVE_PROVIDER: str = "archive"
 DEFAULT_FNSPID_PROVIDER: str = "fnspid_archive"
 DEFAULT_SEC_8K_PROVIDER: str = "sec_edgar_8k"
 DEFAULT_PARQUET_BATCH_SIZE: int = 1024
+DEFAULT_HTTP_STREAM_TIMEOUT_SECONDS: float = 60.0
+DEFAULT_CSV_FIELD_SIZE_LIMIT: int = 10 * 1024 * 1024
 
 _HEADLINE_KEYS: Tuple[str, ...] = ("headline", "title", "Article_title", "article_title")
 _BODY_KEYS: Tuple[str, ...] = ("body", "text", "article", "Article", "content", "summary")
@@ -49,6 +69,79 @@ _TICKER_KEYS: Tuple[str, ...] = (
 
 _TICKER_SPLIT_RE = re.compile(r"[\s,;]+")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@dataclass(frozen=True)
+class NewsArchiveFilter:
+    """Caller-supplied date-window and ticker allowlist applied before envelope allocation."""
+
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    symbols: Optional[FrozenSet[str]] = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.start_date is not None
+            and self.end_date is not None
+            and self.start_date > self.end_date
+        ):
+            raise ValueError(
+                f"start_date ({self.start_date.isoformat()}) must be <= end_date ({self.end_date.isoformat()})"
+            )
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+        symbols: Optional[Iterable[str]] = None,
+    ) -> NewsArchiveFilter:
+        normalized_symbols: Optional[FrozenSet[str]] = None
+        if symbols is not None:
+            cleaned = frozenset(tok.strip().upper() for tok in symbols if tok.strip())
+            if not cleaned:
+                raise ValueError("symbols filter must contain at least one non-empty ticker when set")
+            normalized_symbols = cleaned
+        return cls(
+            start_date=start_date,
+            end_date=end_date,
+            symbols=normalized_symbols,
+        )
+
+    def matches(self, *, published_date: date, tickers: Tuple[str, ...]) -> bool:
+        """Return True when a parsed archive record satisfies the active date and symbol bounds."""
+        if self.start_date is not None and published_date < self.start_date:
+            return False
+        if self.end_date is not None and published_date > self.end_date:
+            return False
+        if self.symbols is not None:
+            if not tickers or not any(ticker in self.symbols for ticker in tickers):
+                return False
+        return True
+
+
+class HttpTextStreamOpener(Protocol):
+    """Injectable transport opening an HTTP URL as a line-iterable UTF-8 text stream."""
+
+    def __call__(self, url: str, timeout_seconds: float) -> ContextManager[TextIO]: ...
+
+
+@contextmanager
+def _default_http_text_stream_opener(url: str, timeout_seconds: float) -> Iterator[TextIO]:
+    request = Request(url, headers={"User-Agent": "collectors-news-stream/0.1"})
+    with urlopen(request, timeout=timeout_seconds) as response:
+        text_stream = io.TextIOWrapper(response, encoding="utf-8", errors="replace", newline="")
+        try:
+            yield text_stream
+        finally:
+            text_stream.detach()
+
+
+def _raise_csv_field_limit() -> None:
+    target = min(DEFAULT_CSV_FIELD_SIZE_LIMIT, sys.maxsize)
+    if csv.field_size_limit() < target:
+        csv.field_size_limit(target)
 
 
 def _extract_first_str(record: Mapping[str, Any], keys: Sequence[str]) -> Optional[str]:
@@ -167,11 +260,12 @@ def normalize_archive_record(
     *,
     default_provider: str = DEFAULT_ARCHIVE_PROVIDER,
     ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
 ) -> Optional[NewsEnvelope]:
     """Normalize a single FNSPID or Form 8-K/6-K archive record into a canonical `NewsEnvelope`.
 
-    Returns `None` strictly when a non-empty headline or parseable publication timestamp is
-    absent. Never drops or mutates valid records based on editorial, word-count, or universe rules.
+    Returns `None` when a non-empty headline or parseable publication timestamp is absent,
+    or when the record falls outside an explicit caller-supplied `archive_filter`.
     """
     headline = _extract_first_str(record, _HEADLINE_KEYS)
     if headline is None:
@@ -179,6 +273,13 @@ def normalize_archive_record(
 
     published_at = _extract_timestamp(record)
     if published_at is None:
+        return None
+
+    tickers = _extract_tickers(record)
+    if archive_filter is not None and not archive_filter.matches(
+        published_date=published_at.date(),
+        tickers=tickers,
+    ):
         return None
 
     ingested_ts = (
@@ -196,7 +297,7 @@ def normalize_archive_record(
         ingested_at_utc=ingested_ts,
         headline=headline,
         body=_extract_body(record),
-        tickers=_extract_tickers(record),
+        tickers=tickers,
         external_id=_extract_external_id(record),
         source_url=_extract_first_str(record, _URL_KEYS),
     )
@@ -207,6 +308,7 @@ def iter_jsonl_news_envelopes(
     *,
     default_provider: str = DEFAULT_ARCHIVE_PROVIDER,
     ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
 ) -> Iterator[NewsEnvelope]:
     """Stream canonical `NewsEnvelope`s from an NDJSON (`.jsonl`) historical news archive."""
     src = Path(path)
@@ -233,9 +335,30 @@ def iter_jsonl_news_envelopes(
                 parsed,
                 default_provider=default_provider,
                 ingested_at_utc=ingested_ts,
+                archive_filter=archive_filter,
             )
             if env is not None:
                 yield env
+
+
+def _iter_csv_text_stream(
+    handle: TextIO,
+    *,
+    default_provider: str,
+    ingested_ts: datetime,
+    archive_filter: Optional[NewsArchiveFilter],
+) -> Iterator[NewsEnvelope]:
+    _raise_csv_field_limit()
+    reader = csv.DictReader(handle)
+    for row in reader:
+        env = normalize_archive_record(
+            row,
+            default_provider=default_provider,
+            ingested_at_utc=ingested_ts,
+            archive_filter=archive_filter,
+        )
+        if env is not None:
+            yield env
 
 
 def iter_csv_news_envelopes(
@@ -243,6 +366,7 @@ def iter_csv_news_envelopes(
     *,
     default_provider: str = DEFAULT_FNSPID_PROVIDER,
     ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
 ) -> Iterator[NewsEnvelope]:
     """Stream canonical `NewsEnvelope`s from a UTF-8 CSV news archive (e.g., raw FNSPID CSV)."""
     src = Path(path)
@@ -254,16 +378,44 @@ def iter_csv_news_envelopes(
         if ingested_at_utc is not None
         else datetime.now(timezone.utc)
     )
-    with src.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        for row in reader:
-            env = normalize_archive_record(
-                row,
-                default_provider=default_provider,
-                ingested_at_utc=ingested_ts,
-            )
-            if env is not None:
-                yield env
+    with src.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+        yield from _iter_csv_text_stream(
+            handle,
+            default_provider=default_provider,
+            ingested_ts=ingested_ts,
+            archive_filter=archive_filter,
+        )
+
+
+def iter_http_csv_news_envelopes(
+    url: str,
+    *,
+    default_provider: str = DEFAULT_FNSPID_PROVIDER,
+    ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
+    timeout_seconds: float = DEFAULT_HTTP_STREAM_TIMEOUT_SECONDS,
+    stream_opener: Optional[HttpTextStreamOpener] = None,
+) -> Iterator[NewsEnvelope]:
+    """Stream canonical `NewsEnvelope`s line-by-line from a remote CSV URL without disk staging."""
+    cleaned_url = url.strip()
+    if not cleaned_url.startswith(("http://", "https://")):
+        raise ValueError(f"Remote CSV URL must start with http:// or https://, got {url!r}")
+    if timeout_seconds <= 0.0:
+        raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds}")
+
+    ingested_ts = (
+        ensure_utc_datetime(ingested_at_utc)
+        if ingested_at_utc is not None
+        else datetime.now(timezone.utc)
+    )
+    opener = stream_opener or _default_http_text_stream_opener
+    with opener(cleaned_url, timeout_seconds) as handle:
+        yield from _iter_csv_text_stream(
+            handle,
+            default_provider=default_provider,
+            ingested_ts=ingested_ts,
+            archive_filter=archive_filter,
+        )
 
 
 def _iter_records_from_json_file(src: Path) -> Iterator[Mapping[str, Any]]:
@@ -302,6 +454,7 @@ def iter_staged_8k_news_envelopes(
     *,
     default_provider: str = DEFAULT_SEC_8K_PROVIDER,
     ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
 ) -> Iterator[NewsEnvelope]:
     """Normalize local Form 8-K / 6-K JSON or JSONL disclosures (file or directory) to `NewsEnvelope`."""
     target = Path(path)
@@ -327,6 +480,7 @@ def iter_staged_8k_news_envelopes(
                 record,
                 default_provider=default_provider,
                 ingested_at_utc=ingested_ts,
+                archive_filter=archive_filter,
             )
             if env is not None:
                 yield env
@@ -338,6 +492,7 @@ def iter_fnspid_parquet_envelopes(
     default_provider: str = DEFAULT_FNSPID_PROVIDER,
     batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
     ingested_at_utc: Optional[datetime] = None,
+    archive_filter: Optional[NewsArchiveFilter] = None,
 ) -> Iterator[NewsEnvelope]:
     """Stream canonical `NewsEnvelope`s from a local FNSPID Parquet archive in bounded batches."""
     if batch_size < 1:
@@ -368,6 +523,7 @@ def iter_fnspid_parquet_envelopes(
                 row,
                 default_provider=default_provider,
                 ingested_at_utc=ingested_ts,
+                archive_filter=archive_filter,
             )
             if env is not None:
                 yield env
@@ -375,11 +531,16 @@ def iter_fnspid_parquet_envelopes(
 
 __all__ = [
     "DEFAULT_ARCHIVE_PROVIDER",
+    "DEFAULT_CSV_FIELD_SIZE_LIMIT",
     "DEFAULT_FNSPID_PROVIDER",
+    "DEFAULT_HTTP_STREAM_TIMEOUT_SECONDS",
     "DEFAULT_PARQUET_BATCH_SIZE",
     "DEFAULT_SEC_8K_PROVIDER",
+    "HttpTextStreamOpener",
+    "NewsArchiveFilter",
     "iter_csv_news_envelopes",
     "iter_fnspid_parquet_envelopes",
+    "iter_http_csv_news_envelopes",
     "iter_jsonl_news_envelopes",
     "iter_staged_8k_news_envelopes",
     "normalize_archive_record",
