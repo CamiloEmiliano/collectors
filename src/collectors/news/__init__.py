@@ -19,9 +19,14 @@ from collectors.news.archives import (
     normalize_archive_record,
 )
 from collectors.news.emitter import (
+    DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD,
     DEFAULT_NEWS_SHARD_RECORDS,
+    emit_news_parquet_drop,
     emit_news_staging_drop,
+    news_envelopes_to_arrow_table,
+    news_parquet_relative_path,
     publish_news_to_kafka,
+    write_news_envelopes_parquet,
 )
 from collectors.news.finnhub import (
     DEFAULT_BACKOFF_BASE_SECONDS,
@@ -59,6 +64,7 @@ __all__ = [
     "DEFAULT_HTTP_TIMEOUT_SECONDS",
     "DEFAULT_LIVE_LOOKBACK_DAYS",
     "DEFAULT_MAX_RETRIES",
+    "DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD",
     "DEFAULT_NEWS_SHARD_RECORDS",
     "DEFAULT_PARQUET_BATCH_SIZE",
     "DEFAULT_SEC_8K_PROVIDER",
@@ -75,12 +81,15 @@ __all__ = [
     "NewsArchiveFilter",
     "PollRunStats",
     "build_arg_parser",
+    "emit_news_parquet_drop",
     "emit_news_staging_drop",
     "iter_csv_news_envelopes",
     "iter_fnspid_parquet_envelopes",
     "iter_http_csv_news_envelopes",
     "iter_jsonl_news_envelopes",
     "iter_staged_8k_news_envelopes",
+    "news_envelopes_to_arrow_table",
+    "news_parquet_relative_path",
     "normalize_archive_record",
     "normalize_finnhub_item",
     "poll_finnhub_once",
@@ -88,4 +97,5 @@ __all__ = [
     "resolve_finnhub_tickers",
     "run_finnhub_polling_loop",
     "stage_news_archive",
+    "write_news_envelopes_parquet",
 ]

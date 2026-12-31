@@ -9,9 +9,18 @@ from typing import Tuple
 import pytest
 
 from collectors.contracts.kafka import InMemoryPublisher
-from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
+from collectors.contracts.news import (
+    NEWS_PARQUET_COLUMNS,
+    NEWS_SCHEMA_VERSION,
+    NewsEnvelope,
+)
 from collectors.contracts.staging import ManifestIntegrityError, verify_staging_manifest
-from collectors.news import emit_news_staging_drop, publish_news_to_kafka
+from collectors.news import (
+    emit_news_parquet_drop,
+    emit_news_staging_drop,
+    news_parquet_relative_path,
+    publish_news_to_kafka,
+)
 
 
 def _make_envelope(idx: int, *, tickers: Tuple[str, ...] = ("AAPL",)) -> NewsEnvelope:
@@ -103,3 +112,96 @@ def test_emit_news_staging_drop_validates_inputs(tmp_path: Path) -> None:
         emit_news_staging_drop(tmp_path, [_make_envelope(1)], batch_id="b1", max_records_per_shard=0)
     with pytest.raises(ValueError, match="at least one NewsEnvelope"):
         emit_news_staging_drop(tmp_path, [], batch_id="empty-batch")
+
+
+def test_emit_news_parquet_drop_monthly_hive_flushing_and_cumulative_manifest(
+    tmp_path: Path,
+) -> None:
+    pq = pytest.importorskip("pyarrow.parquet")
+
+    e_jan_1 = NewsEnvelope.build(
+        source_provider="Nasdaq Wire",
+        published_at_utc=datetime(2022, 1, 10, 0, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2026, 12, 31, 6, 0, 0, tzinfo=timezone.utc),
+        headline="January supply update 1",
+        body="Body 1",
+        tickers=("AAPL",),
+    )
+    e_jan_2 = NewsEnvelope.build(
+        source_provider="Nasdaq Wire",
+        published_at_utc=datetime(2022, 1, 20, 0, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2026, 12, 31, 6, 0, 0, tzinfo=timezone.utc),
+        headline="January supply update 2",
+        body="Body 2",
+        tickers=("NVDA", "TSM"),
+    )
+    e_feb_1 = NewsEnvelope.build(
+        source_provider="Benzinga",
+        published_at_utc=datetime(2022, 2, 5, 0, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2026, 12, 31, 6, 0, 0, tzinfo=timezone.utc),
+        headline="February disruption alert",
+        body="Body 3",
+        tickers=("AMD",),
+    )
+
+    assert (
+        news_parquet_relative_path(e_jan_1.source_provider, e_jan_1.published_at_utc)
+        == "articles/provider=nasdaq_wire/year=2022/month=01/part.parquet"
+    )
+
+    staging_root = tmp_path / "staging" / "news"
+    # Force multiple flushes inside a single run (flush_threshold=1) and include a duplicate
+    manifest_path, total_1 = emit_news_parquet_drop(
+        staging_root,
+        [e_jan_2, e_jan_1, e_jan_1, e_feb_1],
+        batch_id="fnspid-run-1",
+        flush_threshold=1,
+        created_at_utc=datetime(2026, 12, 31, 6, 5, 0, tzinfo=timezone.utc),
+    )
+    assert total_1 == 3
+
+    manifest_1 = verify_staging_manifest(manifest_path)
+    assert manifest_1.stream == "news"
+    assert [a.relative_path for a in manifest_1.artifacts] == [
+        "articles/provider=benzinga/year=2022/month=02/part.parquet",
+        "articles/provider=nasdaq_wire/year=2022/month=01/part.parquet",
+    ]
+    assert [a.record_count for a in manifest_1.artifacts] == [1, 2]
+
+    # Verify exact 10-column PyArrow schema & chronological sorting
+    jan_table = pq.read_table(staging_root / "articles/provider=nasdaq_wire/year=2022/month=01/part.parquet")
+    assert tuple(jan_table.schema.names) == tuple(name for name, _ in NEWS_PARQUET_COLUMNS)
+    jan_rows = jan_table.to_pylist()
+    assert [r["headline"] for r in jan_rows] == [
+        "January supply update 1",
+        "January supply update 2",
+    ]
+    assert jan_rows[1]["tickers"] == ["NVDA", "TSM"]
+
+    # Second run adds one new Jan article + one duplicate Jan article -> cumulative manifest retains Feb!
+    e_jan_3 = NewsEnvelope.build(
+        source_provider="Nasdaq Wire",
+        published_at_utc=datetime(2022, 1, 25, 0, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2026, 12, 31, 6, 10, 0, tzinfo=timezone.utc),
+        headline="January supply update 3",
+        body="Body 4",
+        tickers=("AAPL",),
+    )
+    manifest_path_2, total_2 = emit_news_parquet_drop(
+        staging_root,
+        [e_jan_1, e_jan_3],
+        batch_id="fnspid-run-2",
+        created_at_utc=datetime(2026, 12, 31, 6, 15, 0, tzinfo=timezone.utc),
+    )
+    assert total_2 == 3  # 2 existing + 1 new in Jan partition
+    manifest_2 = verify_staging_manifest(manifest_path_2)
+    counts = {a.relative_path: a.record_count for a in manifest_2.artifacts}
+    assert counts == {
+        "articles/provider=benzinga/year=2022/month=02/part.parquet": 1,
+        "articles/provider=nasdaq_wire/year=2022/month=01/part.parquet": 3,
+    }
+
+    with pytest.raises(ValueError, match="flush_threshold"):
+        emit_news_parquet_drop(staging_root, [e_jan_1], batch_id="b", flush_threshold=0)
+    with pytest.raises(ValueError, match="at least one NewsEnvelope"):
+        emit_news_parquet_drop(staging_root, [], batch_id="empty")
