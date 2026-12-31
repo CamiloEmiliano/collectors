@@ -46,8 +46,10 @@ from collectors.news.finnhub import (
 )
 from collectors.news.runner import (
     ArchiveFormat,
+    NewsStagingLayout,
     PollRunStats,
     build_arg_parser,
+    load_symbols_file,
     poll_finnhub_once,
     resolve_finnhub_tickers,
     run_finnhub_polling_loop,
@@ -79,6 +81,7 @@ __all__ = [
     "JsonHttpGetter",
     "MAX_LIVE_LOOKBACK_DAYS",
     "NewsArchiveFilter",
+    "NewsStagingLayout",
     "PollRunStats",
     "build_arg_parser",
     "emit_news_parquet_drop",
@@ -88,6 +91,7 @@ __all__ = [
     "iter_http_csv_news_envelopes",
     "iter_jsonl_news_envelopes",
     "iter_staged_8k_news_envelopes",
+    "load_symbols_file",
     "news_envelopes_to_arrow_table",
     "news_parquet_relative_path",
     "normalize_archive_record",

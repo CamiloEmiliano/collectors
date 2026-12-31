@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from contextlib import contextmanager
+import csv
+from datetime import date, datetime, timezone
+import io
 import json
 from pathlib import Path
 from threading import Event
-from typing import Any, List, Mapping
+from typing import Any, Iterator, List, Mapping, TextIO
 
 import pytest
 
@@ -16,6 +19,7 @@ from collectors.contracts.staging import verify_staging_manifest
 from collectors.news import (
     FinnhubAPIError,
     FinnhubNewsClient,
+    load_symbols_file,
     poll_finnhub_once,
     resolve_finnhub_tickers,
     run_finnhub_polling_loop,
@@ -174,3 +178,128 @@ def test_stage_news_archive_and_cli_stage_archive_subcommand(tmp_path: Path) -> 
     cli_manifest = verify_staging_manifest(cli_staging / "manifest.json")
     assert cli_manifest.batch_id == "cli-run-01"
     assert cli_manifest.artifacts[0].record_count == 2
+
+
+def test_stage_news_archive_multi_input_parquet_filters_and_symbols_file(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("pyarrow.parquet")
+
+    csv_early = tmp_path / "All_external.csv"
+    with csv_early.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=["Date", "Article_title", "Stock_symbol", "Publisher", "Article"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "Date": "2018-07-06 00:00:00 UTC",
+                "Article_title": "Tariffs hit industrial exports",
+                "Stock_symbol": "CAT",
+                "Publisher": "Benzinga",
+                "Article": "Heavy machinery supply chains adjust.",
+            }
+        )
+        writer.writerow(
+            {
+                "Date": "2017-01-05 00:00:00 UTC",
+                "Article_title": "Before window",
+                "Stock_symbol": "CAT",
+                "Publisher": "Benzinga",
+                "Article": "Filtered out by start_date.",
+            }
+        )
+
+    csv_late = tmp_path / "nasdaq_exteral_data.csv"
+    with csv_late.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=["Date", "Article_title", "Stock_symbol", "Publisher", "Article"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "Date": "2022-10-07 00:00:00 UTC",
+                "Article_title": "Chip controls announced",
+                "Stock_symbol": "NVDA",
+                "Publisher": "Nasdaq",
+                "Article": "GPU export restrictions take effect.",
+            }
+        )
+        writer.writerow(
+            {
+                "Date": "2022-10-07 00:00:00 UTC",
+                "Article_title": "Excluded ticker row",
+                "Stock_symbol": "ZZZZ",
+                "Publisher": "Nasdaq",
+                "Article": "Filtered out by symbols file.",
+            }
+        )
+
+    constituents_json = tmp_path / "constituents.json"
+    constituents_json.write_text(
+        json.dumps([{"ticker": "CAT"}, {"ticker": "NVDA"}, {"ticker": "CAT"}]),
+        encoding="utf-8",
+    )
+    assert load_symbols_file(constituents_json) == ("CAT", "NVDA")
+
+    txt_symbols = tmp_path / "tickers.txt"
+    txt_symbols.write_text("# comment line\naapl, msft\nNVDA\n", encoding="utf-8")
+    assert load_symbols_file(txt_symbols) == ("AAPL", "MSFT", "NVDA")
+
+    lake_root = tmp_path / "staging" / "news"
+    rc = main(
+        [
+            "stage-archive",
+            "--input",
+            str(csv_early),
+            "--input",
+            str(csv_late),
+            "--staging-root",
+            str(lake_root),
+            "--batch-id",
+            "fnspid-2018-2023",
+            "--layout",
+            "parquet",
+            "--start-date",
+            "2018-01-01",
+            "--end-date",
+            "2023-12-31",
+            "--symbols-file",
+            str(constituents_json),
+        ]
+    )
+    assert rc == 0
+    manifest = verify_staging_manifest(lake_root / "manifest.json")
+    assert manifest.stream == "news"
+    assert [a.relative_path for a in manifest.artifacts] == [
+        "articles/provider=benzinga/year=2018/month=07/part.parquet",
+        "articles/provider=nasdaq/year=2022/month=10/part.parquet",
+    ]
+    assert [a.record_count for a in manifest.artifacts] == [1, 1]
+
+    # Verify HTTP CSV URL streaming via stage_news_archive + cumulative merge into the same lake
+    http_csv = (
+        "Date,Article_title,Stock_symbol,Publisher,Article\n"
+        "2023-11-20 00:00:00 UTC,Red Sea freight rerouted,CAT,Nasdaq,Shipping delays rise.\n"
+    )
+
+    @contextmanager
+    def _stub_opener(url: str, timeout_seconds: float) -> Iterator[TextIO]:
+        del url, timeout_seconds
+        yield io.StringIO(http_csv)
+
+    manifest_path_2, total_2 = stage_news_archive(
+        "https://example.org/fnspid.csv",
+        lake_root,
+        batch_id="fnspid-http-append",
+        layout="parquet",
+        start_date=date(2018, 1, 1),
+        end_date=date(2023, 12, 31),
+        symbols=["CAT"],
+        stream_opener=_stub_opener,
+    )
+    assert total_2 == 1
+    manifest_2 = verify_staging_manifest(manifest_path_2)
+    assert len(manifest_2.artifacts) == 3

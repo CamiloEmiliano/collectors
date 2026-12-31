@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+import json
 import logging
 from pathlib import Path
 import re
 from threading import Event
 import time
-from typing import Callable, Iterator, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterator, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from collectors.config import MissingEnvVarError, load_local_env, optional_env
 from collectors.contracts.kafka import EnvelopePublisher, KafkaEnvelopePublisher
@@ -28,13 +29,18 @@ from collectors.news.archives import (
     DEFAULT_ARCHIVE_PROVIDER,
     DEFAULT_FNSPID_PROVIDER,
     DEFAULT_SEC_8K_PROVIDER,
+    HttpTextStreamOpener,
+    NewsArchiveFilter,
     iter_csv_news_envelopes,
     iter_fnspid_parquet_envelopes,
+    iter_http_csv_news_envelopes,
     iter_jsonl_news_envelopes,
     iter_staged_8k_news_envelopes,
 )
 from collectors.news.emitter import (
+    DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD,
     DEFAULT_NEWS_SHARD_RECORDS,
+    emit_news_parquet_drop,
     emit_news_staging_drop,
     publish_news_to_kafka,
 )
@@ -47,6 +53,7 @@ from collectors.news.finnhub import (
 logger = logging.getLogger("collectors.news.runner")
 
 ArchiveFormat = Literal["auto", "parquet", "jsonl", "csv", "sec_8k"]
+NewsStagingLayout = Literal["ndjson", "parquet"]
 _TICKER_SPLIT_RE = re.compile(r"[\s,;]+")
 
 
@@ -197,11 +204,76 @@ def run_finnhub_polling_loop(
     return tuple(history)
 
 
+def load_symbols_file(path: Path | str) -> Tuple[str, ...]:
+    """Load deduplicated uppercase ticker symbols from a text file or JSON constituent registry."""
+    src = Path(path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Symbols file not found: {src}")
+
+    raw_text = src.read_text(encoding="utf-8")
+    tokens: List[str] = []
+    if src.suffix.lower() == ".json":
+        parsed = json.loads(raw_text)
+        entries: object = parsed
+        if isinstance(parsed, Mapping):
+            for key in ("constituents", "records", "symbols", "tickers"):
+                if isinstance(parsed.get(key), list):
+                    entries = parsed[key]
+                    break
+            else:
+                entries = list(parsed.keys())
+        if not isinstance(entries, list):
+            raise ValueError(f"Unsupported JSON symbols structure in {src.name}")
+        for item in entries:
+            if isinstance(item, str):
+                tokens.append(item)
+            elif isinstance(item, Mapping):
+                sym = item.get("ticker") or item.get("symbol")
+                if isinstance(sym, str):
+                    tokens.append(sym)
+    else:
+        for line in raw_text.splitlines():
+            clean_line = line.split("#", 1)[0].strip()
+            if clean_line:
+                tokens.extend(_TICKER_SPLIT_RE.split(clean_line))
+
+    seen: set[str] = set()
+    ordered: List[str] = []
+    for tok in tokens:
+        cleaned = tok.strip().upper()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            ordered.append(cleaned)
+    if not ordered:
+        raise ValueError(f"No ticker symbols found in {src.name}")
+    return tuple(ordered)
+
+
+def _is_http_url(raw: Path | str) -> bool:
+    return isinstance(raw, str) and raw.strip().startswith(("http://", "https://"))
+
+
 def _select_archive_iterator(
-    input_path: Path,
+    input_source: Path | str,
     source_format: ArchiveFormat,
     default_provider: Optional[str],
+    archive_filter: Optional[NewsArchiveFilter] = None,
+    stream_opener: Optional[HttpTextStreamOpener] = None,
 ) -> Iterator[NewsEnvelope]:
+    if _is_http_url(input_source):
+        url = str(input_source).strip()
+        if source_format not in ("auto", "csv"):
+            raise ValueError(
+                f"Remote HTTP streaming supports CSV archives only, got source_format={source_format!r}"
+            )
+        return iter_http_csv_news_envelopes(
+            url,
+            default_provider=default_provider or DEFAULT_FNSPID_PROVIDER,
+            archive_filter=archive_filter,
+            stream_opener=stream_opener,
+        )
+
+    input_path = Path(input_source)
     resolved_format: ArchiveFormat = source_format
     if resolved_format == "auto":
         if input_path.is_dir():
@@ -225,37 +297,104 @@ def _select_archive_iterator(
         return iter_fnspid_parquet_envelopes(
             input_path,
             default_provider=default_provider or DEFAULT_FNSPID_PROVIDER,
+            archive_filter=archive_filter,
         )
     if resolved_format == "csv":
         return iter_csv_news_envelopes(
             input_path,
             default_provider=default_provider or DEFAULT_FNSPID_PROVIDER,
+            archive_filter=archive_filter,
         )
     if resolved_format == "jsonl":
         return iter_jsonl_news_envelopes(
             input_path,
             default_provider=default_provider or DEFAULT_ARCHIVE_PROVIDER,
+            archive_filter=archive_filter,
         )
     return iter_staged_8k_news_envelopes(
         input_path,
         default_provider=default_provider or DEFAULT_SEC_8K_PROVIDER,
+        archive_filter=archive_filter,
     )
 
 
+def _iter_multi_source_envelopes(
+    sources: Sequence[Path | str],
+    *,
+    source_format: ArchiveFormat,
+    default_provider: Optional[str],
+    archive_filter: Optional[NewsArchiveFilter],
+    stream_opener: Optional[HttpTextStreamOpener],
+) -> Iterator[NewsEnvelope]:
+    for source in sources:
+        yield from _select_archive_iterator(
+            source,
+            source_format,
+            default_provider,
+            archive_filter=archive_filter,
+            stream_opener=stream_opener,
+        )
+
+
 def stage_news_archive(
-    input_path: Path | str,
+    input_path: Path | str | Sequence[Path | str],
     staging_root: Path | str,
     *,
     batch_id: str,
     source_format: ArchiveFormat = "auto",
+    layout: NewsStagingLayout = "ndjson",
     max_records_per_shard: int = DEFAULT_NEWS_SHARD_RECORDS,
+    flush_threshold: int = DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD,
     default_provider: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    symbols: Optional[Sequence[str]] = None,
+    merge_existing_manifest: bool = True,
+    merge_existing_monthly: bool = True,
     created_at_utc: Optional[datetime] = None,
     manifest_name: str = "manifest.json",
+    stream_opener: Optional[HttpTextStreamOpener] = None,
 ) -> Tuple[Path, int]:
-    """Normalize a local historical news archive and emit a SHA-256-verified staging drop."""
-    src = Path(input_path)
-    envelopes = _select_archive_iterator(src, source_format, default_provider)
+    """Normalize one or more historical news archives and emit a SHA-256-verified staging drop."""
+    sources: Tuple[Path | str, ...]
+    if isinstance(input_path, (Path, str)):
+        sources = (input_path,)
+    else:
+        sources = tuple(input_path)
+    if not sources:
+        raise ValueError("input_path must specify at least one file path or HTTP CSV URL")
+
+    archive_filter: Optional[NewsArchiveFilter] = None
+    if start_date is not None or end_date is not None or symbols is not None:
+        expanded_symbols: Optional[List[str]] = None
+        if symbols is not None:
+            expanded_symbols = []
+            for entry in symbols:
+                expanded_symbols.extend(_TICKER_SPLIT_RE.split(entry))
+        archive_filter = NewsArchiveFilter.build(
+            start_date=start_date,
+            end_date=end_date,
+            symbols=expanded_symbols,
+        )
+
+    envelopes = _iter_multi_source_envelopes(
+        sources,
+        source_format=source_format,
+        default_provider=default_provider,
+        archive_filter=archive_filter,
+        stream_opener=stream_opener,
+    )
+    if layout == "parquet":
+        return emit_news_parquet_drop(
+            staging_root,
+            envelopes,
+            batch_id=batch_id,
+            flush_threshold=flush_threshold,
+            created_at_utc=created_at_utc,
+            manifest_name=manifest_name,
+            merge_existing_manifest=merge_existing_manifest,
+            merge_existing_monthly=merge_existing_monthly,
+        )
     return emit_news_staging_drop(
         staging_root,
         envelopes,
@@ -281,9 +420,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     stage_cmd = sub.add_parser(
         "stage-archive",
-        help="Normalize a local FNSPID (Parquet/CSV/JSONL) or Form 8-K archive into a SHA-256 staging drop.",
+        help="Normalize local or remote FNSPID (CSV/Parquet/JSONL) or Form 8-K archives into a SHA-256 staging drop.",
     )
-    stage_cmd.add_argument("--input", type=Path, required=True, help="Archive file or 8-K directory path.")
+    stage_cmd.add_argument(
+        "--input",
+        action="append",
+        required=True,
+        help="Archive file, 8-K directory, or HTTP CSV URL (repeatable for multi-file merges).",
+    )
     stage_cmd.add_argument("--staging-root", type=Path, required=True, help="Target diode staging directory.")
     stage_cmd.add_argument("--batch-id", type=str, required=True, help="Unique batch identifier for manifest.")
     stage_cmd.add_argument(
@@ -293,10 +437,51 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Archive input format (default: auto).",
     )
     stage_cmd.add_argument(
+        "--layout",
+        choices=("ndjson", "parquet"),
+        default="ndjson",
+        help="Output staging layout: chunked NDJSON or monthly Hive Zstd Parquet (default: ndjson).",
+    )
+    stage_cmd.add_argument(
+        "--start-date",
+        type=date.fromisoformat,
+        default=None,
+        help="Optional inclusive UTC start date filter (YYYY-MM-DD).",
+    )
+    stage_cmd.add_argument(
+        "--end-date",
+        type=date.fromisoformat,
+        default=None,
+        help="Optional inclusive UTC end date filter (YYYY-MM-DD).",
+    )
+    stage_cmd.add_argument(
+        "--symbols",
+        type=str,
+        default=None,
+        help="Optional comma/space-separated ticker allowlist.",
+    )
+    stage_cmd.add_argument(
+        "--symbols-file",
+        type=Path,
+        default=None,
+        help="Optional path to a text or JSON ticker/constituent file.",
+    )
+    stage_cmd.add_argument(
         "--shard-size",
         type=int,
         default=DEFAULT_NEWS_SHARD_RECORDS,
         help=f"Maximum NewsEnvelope records per NDJSON shard (default: {DEFAULT_NEWS_SHARD_RECORDS}).",
+    )
+    stage_cmd.add_argument(
+        "--flush-threshold",
+        type=int,
+        default=DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD,
+        help=f"Max buffered records before Parquet flush (default: {DEFAULT_NEWS_PARQUET_FLUSH_THRESHOLD}).",
+    )
+    stage_cmd.add_argument(
+        "--no-merge-manifest",
+        action="store_true",
+        help="Overwrite manifest.json instead of merging existing Parquet artifacts.",
     )
     stage_cmd.add_argument(
         "--provider",
@@ -350,13 +535,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         load_local_env(args.dotenv)
 
     if args.command == "stage-archive":
+        combined_symbols: List[str] = []
+        if args.symbols is not None:
+            combined_symbols.append(args.symbols)
+        if args.symbols_file is not None:
+            combined_symbols.extend(load_symbols_file(args.symbols_file))
         manifest_path, total = stage_news_archive(
             args.input,
             args.staging_root,
             batch_id=args.batch_id,
             source_format=args.format,
+            layout=args.layout,
             max_records_per_shard=args.shard_size,
+            flush_threshold=args.flush_threshold,
             default_provider=args.provider,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            symbols=combined_symbols if combined_symbols else None,
+            merge_existing_manifest=not args.no_merge_manifest,
         )
         print(f"Staged {total} news envelopes -> {manifest_path}")
         return 0
@@ -393,8 +589,10 @@ if __name__ == "__main__":  # pragma: no cover
 
 __all__ = [
     "ArchiveFormat",
+    "NewsStagingLayout",
     "PollRunStats",
     "build_arg_parser",
+    "load_symbols_file",
     "main",
     "poll_finnhub_once",
     "resolve_finnhub_tickers",
