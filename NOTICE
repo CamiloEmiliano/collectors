@@ -45,6 +45,11 @@ THIRD-PARTY PUBLIC DATA SOURCES & REDISTRIBUTION DISCLAIMER
      Historical news and market reference datasets remain subject to their
      respective upstream licenses, attribution requirements, and terms of use.
 
+   - The GDELT Project (Global Database of Events, Language, and Tone):
+     GDELT 2.0 event archives remain subject to the GDELT Project's terms of
+     use and attribution requirements (https://www.gdeltproject.org/). This
+     project is not affiliated with or endorsed by the GDELT Project.
+
 3. Trademarks
    All third-party product names, exchange names, trademarks, and registered
    trademarks are the property of their respective owners and are used solely
