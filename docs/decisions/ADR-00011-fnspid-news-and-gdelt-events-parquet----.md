@@ -1,10 +1,10 @@
 # ADR-00011: Filtered FNSPID News & GDELT 2.0 Events Hive Parquet Collectors
 
 - **Date**: 2026-12-31 05:58 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Deciders**: Repository Maintainers
 - **Subsystem**: `contracts` / `news` / `gdelt` / `tests`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`84488d9`](../../src/collectors/contracts/gdelt.py), [`635a2c2`](../../src/collectors/news/archives.py), [`063b225`](../../src/collectors/news/emitter.py), [`23abc95`](../../src/collectors/news/runner.py), [`95dafe3`](../../src/collectors/gdelt/events.py), [`ed59a14`](../../src/collectors/gdelt/emitter.py), [`912f98f`](../../src/collectors/gdelt/runner.py)
 
 ---
 
@@ -137,27 +137,27 @@ Create a dedicated, literal, self-documenting package `src/collectors/gdelt/` mi
 
 Decomposed into **seven small, single-responsibility stages (`11a`–`11g`)** committed sequentially while `ADR-00011` remains `PROPOSED`, followed by the acceptance backfill commit:
 
-- **Stage `11a` — `NEWS_PARQUET_COLUMNS`, `gdelt` Stream & `GdeltEventEnvelope` Contract**:
-  - Update [`src/collectors/contracts/news.py`](../../src/collectors/contracts/news.py), [`src/collectors/contracts/staging.py`](../../src/collectors/contracts/staging.py), [`src/collectors/contracts/kafka.py`](../../src/collectors/contracts/kafka.py), [`src/collectors/contracts/__init__.py`](../../src/collectors/contracts/__init__.py), and create `src/collectors/contracts/gdelt.py`.
-  - Verify in [`tests/contracts/test_envelopes.py`](../../tests/contracts/test_envelopes.py), [`tests/contracts/test_kafka.py`](../../tests/contracts/test_kafka.py), and [`tests/contracts/test_staging.py`](../../tests/contracts/test_staging.py).
-- **Stage `11b` — Filtered News Archive Reader & Stdlib HTTP CSV Streamer**:
-  - Update [`src/collectors/news/archives.py`](../../src/collectors/news/archives.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with `NewsArchiveFilter`, pre-envelope date/symbol clipping, and `iter_http_csv_news_envelopes` (injectable stream opener, zero `huggingface_hub`).
-  - Verify in [`tests/news/test_archives.py`](../../tests/news/test_archives.py) (FNSPID `All_external` + `nasdaq_exteral_data` fixtures, redundant summary columns ignored, date/symbol filtering, mocked HTTP CSV streaming).
-- **Stage `11c` — Monthly Hive Zstd Parquet News Emitter & Cumulative Manifest**:
-  - Update [`src/collectors/news/emitter.py`](../../src/collectors/news/emitter.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with `news_parquet_relative_path`, `news_envelopes_to_arrow_table`, and `emit_news_parquet_drop` (bounded flush, monthly upsert dedupe by `source_hash`, cumulative manifest merge).
-  - Verify in [`tests/news/test_news_emitter.py`](../../tests/news/test_news_emitter.py) (PyArrow schema parity, multi-batch monthly merge + deduplication, cumulative manifest preservation).
-- **Stage `11d` — Filtered Multi-Input News Archive Runner & CLI**:
-  - Update [`src/collectors/news/runner.py`](../../src/collectors/news/runner.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with repeatable `--input` (files + HTTP URLs), `--layout ndjson|parquet`, `--start-date`, `--end-date`, `--symbols`, `--symbols-file`, `--no-merge-manifest`.
-  - Verify in [`tests/news/test_news_runner.py`](../../tests/news/test_news_runner.py) (multi-file FNSPID merge into monthly Parquet lake, symbol-file parsing from text & constituent JSON, legacy NDJSON compatibility).
-- **Stage `11e` — GDELT 2.0 Events Parser, `masterfilelist.txt` Index & Injectable HTTP Client**:
-  - Create `src/collectors/gdelt/__init__.py` and `src/collectors/gdelt/events.py` (`GdeltEventFilter`, 61-column TSV/zip parsers, `parse_masterfilelist`, `GdeltHttpClient` with MD5 check & `429`/`5xx` retry).
-  - Verify in `tests/gdelt/test_gdelt_events.py` (exact 61-column synthetic `.export.CSV.zip` fixtures, `SQLDATE` vs `DATEADDED` UTC parsing, filter combinations, MD5 mismatch rejection, retry handling).
-- **Stage `11f` — GDELT 2.0 Monthly Hive Zstd Parquet Emitter & Kafka Publisher**:
-  - Create `src/collectors/gdelt/emitter.py` and update `src/collectors/gdelt/__init__.py` (`gdelt_events_parquet_relative_path` keyed strictly by `added_at_utc`, `gdelt_events_to_arrow_table`, `emit_gdelt_events_parquet_drop` with `global_event_id` upsert & cumulative manifest, `publish_gdelt_events_to_kafka`).
-  - Verify in `tests/gdelt/test_gdelt_emitter.py` (retroactive `SQLDATE` placed in `added_at_utc` month partition, monthly upsert dedupe, cumulative `StagingManifest(stream="gdelt")`, Kafka partition key).
-- **Stage `11g` — Resumable GDELT Events Runner, Atomic Day Ledger, CLI & Attribution**:
-  - Create `src/collectors/gdelt/ledger.py` and `src/collectors/gdelt/runner.py`, update `src/collectors/gdelt/__init__.py`, [`pyproject.toml`](../../pyproject.toml), and [`NOTICE`](../../NOTICE).
-  - Verify in `tests/gdelt/test_gdelt_runner.py` (offline `--source-dir` ingest, mocked HTTP `masterfilelist` date-range ingest, crash resume via `GdeltIngestLedger`, `--continue-on-error`, CLI flag parsing).
+- **Stage `11a` — `NEWS_PARQUET_COLUMNS`, `gdelt` Stream & `GdeltEventEnvelope` Contract** ([`84488d9`](../../src/collectors/contracts/gdelt.py)):
+  - Updated [`src/collectors/contracts/news.py`](../../src/collectors/contracts/news.py), [`src/collectors/contracts/staging.py`](../../src/collectors/contracts/staging.py), [`src/collectors/contracts/kafka.py`](../../src/collectors/contracts/kafka.py), [`src/collectors/contracts/__init__.py`](../../src/collectors/contracts/__init__.py), and created [`src/collectors/contracts/gdelt.py`](../../src/collectors/contracts/gdelt.py).
+  - Verified in [`tests/contracts/test_envelopes.py`](../../tests/contracts/test_envelopes.py), [`tests/contracts/test_kafka.py`](../../tests/contracts/test_kafka.py), and [`tests/contracts/test_staging.py`](../../tests/contracts/test_staging.py).
+- **Stage `11b` — Filtered News Archive Reader & Stdlib HTTP CSV Streamer** ([`635a2c2`](../../src/collectors/news/archives.py)):
+  - Updated [`src/collectors/news/archives.py`](../../src/collectors/news/archives.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with `NewsArchiveFilter`, pre-envelope date/symbol clipping, and `iter_http_csv_news_envelopes` (injectable stream opener, zero `huggingface_hub`).
+  - Verified in [`tests/news/test_archives.py`](../../tests/news/test_archives.py) (FNSPID `All_external` + `nasdaq_exteral_data` fixtures, redundant summary columns ignored, date/symbol filtering, mocked HTTP CSV streaming).
+- **Stage `11c` — Monthly Hive Zstd Parquet News Emitter & Cumulative Manifest** ([`063b225`](../../src/collectors/news/emitter.py)):
+  - Updated [`src/collectors/news/emitter.py`](../../src/collectors/news/emitter.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with `news_parquet_relative_path`, `news_envelopes_to_arrow_table`, and `emit_news_parquet_drop` (bounded flush, monthly upsert dedupe by `source_hash`, cumulative manifest merge).
+  - Verified in [`tests/news/test_news_emitter.py`](../../tests/news/test_news_emitter.py) (PyArrow schema parity, multi-batch monthly merge + deduplication, cumulative manifest preservation).
+- **Stage `11d` — Filtered Multi-Input News Archive Runner & CLI** ([`23abc95`](../../src/collectors/news/runner.py)):
+  - Updated [`src/collectors/news/runner.py`](../../src/collectors/news/runner.py) and [`src/collectors/news/__init__.py`](../../src/collectors/news/__init__.py) with repeatable `--input` (files + HTTP URLs), `--layout ndjson|parquet`, `--start-date`, `--end-date`, `--symbols`, `--symbols-file`, `--no-merge-manifest`.
+  - Verified in [`tests/news/test_news_runner.py`](../../tests/news/test_news_runner.py) (multi-file FNSPID merge into monthly Parquet lake, symbol-file parsing from text & constituent JSON, legacy NDJSON compatibility).
+- **Stage `11e` — GDELT 2.0 Events Parser, `masterfilelist.txt` Index & Injectable HTTP Client** ([`95dafe3`](../../src/collectors/gdelt/events.py)):
+  - Created [`src/collectors/gdelt/__init__.py`](../../src/collectors/gdelt/__init__.py) and [`src/collectors/gdelt/events.py`](../../src/collectors/gdelt/events.py) (`GdeltEventFilter`, 61-column TSV/zip parsers, `parse_masterfilelist`, `GdeltHttpClient` with MD5 check & `429`/`5xx` retry).
+  - Verified in [`tests/gdelt/test_gdelt_events.py`](../../tests/gdelt/test_gdelt_events.py) (exact 61-column synthetic `.export.CSV.zip` fixtures, `SQLDATE` vs `DATEADDED` UTC parsing, filter combinations, MD5 mismatch rejection, retry handling).
+- **Stage `11f` — GDELT 2.0 Monthly Hive Zstd Parquet Emitter & Kafka Publisher** ([`ed59a14`](../../src/collectors/gdelt/emitter.py)):
+  - Created [`src/collectors/gdelt/emitter.py`](../../src/collectors/gdelt/emitter.py) and updated [`src/collectors/gdelt/__init__.py`](../../src/collectors/gdelt/__init__.py) (`gdelt_events_parquet_relative_path` keyed strictly by `added_at_utc`, `gdelt_events_to_arrow_table`, `emit_gdelt_events_parquet_drop` with `global_event_id` upsert & cumulative manifest, `publish_gdelt_events_to_kafka`).
+  - Verified in [`tests/gdelt/test_gdelt_emitter.py`](../../tests/gdelt/test_gdelt_emitter.py) (retroactive `SQLDATE` placed in `added_at_utc` month partition, monthly upsert dedupe, cumulative `StagingManifest(stream="gdelt")`, Kafka partition key).
+- **Stage `11g` — Resumable GDELT Events Runner, Atomic Day Ledger, CLI & Attribution** ([`912f98f`](../../src/collectors/gdelt/runner.py)):
+  - Created [`src/collectors/gdelt/ledger.py`](../../src/collectors/gdelt/ledger.py) and [`src/collectors/gdelt/runner.py`](../../src/collectors/gdelt/runner.py), updated [`src/collectors/gdelt/__init__.py`](../../src/collectors/gdelt/__init__.py), [`pyproject.toml`](../../pyproject.toml), and [`NOTICE`](../../NOTICE).
+  - Verified in [`tests/gdelt/test_gdelt_runner.py`](../../tests/gdelt/test_gdelt_runner.py) (offline `--source-dir` ingest, mocked HTTP `masterfilelist` date-range ingest, crash resume via `GdeltIngestLedger`, `--continue-on-error`, CLI flag parsing).
 
 ---
 
